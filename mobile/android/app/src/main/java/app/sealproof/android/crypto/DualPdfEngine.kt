@@ -4,7 +4,7 @@ import android.content.pm.PackageManager
 import app.sealproof.android.data.DualProofManifest
 import app.sealproof.android.data.TimestampReceipt
 import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.pdmodel.common.PDNameTreeNode
+import com.tom_roush.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode
 import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification
 import com.tom_roush.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
@@ -28,6 +28,7 @@ import org.bouncycastle.cms.jcajce.JcaSimpleSignerInfoVerifierBuilder
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder
+import org.bouncycastle.pqc.jcajce.provider.BouncyCastlePQCProvider
 import org.bouncycastle.pqc.jcajce.spec.DilithiumParameterSpec
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -150,10 +151,10 @@ object DualPdfEngine {
         val hwAssertion = HardwareKeyManager.signPayload(packageManager, bindingBytes)
 
         // 2. Post-Quantum Lattice Signature (BouncyCastle Dilithium3 / ML-DSA-65 family)
-        val pqKpg = KeyPairGenerator.getInstance("Dilithium", BouncyCastleProvider.PROVIDER_NAME)
+        val pqKpg = KeyPairGenerator.getInstance("Dilithium", BouncyCastlePQCProvider.PROVIDER_NAME)
         pqKpg.initialize(DilithiumParameterSpec.dilithium3, SecureRandom())
         val pqPair = pqKpg.generateKeyPair()
-        val pqSigBytes = Signature.getInstance("Dilithium", BouncyCastleProvider.PROVIDER_NAME).run {
+        val pqSigBytes = Signature.getInstance("Dilithium", BouncyCastlePQCProvider.PROVIDER_NAME).run {
             initSign(pqPair.private)
             update(bindingBytes)
             sign()
@@ -197,17 +198,17 @@ object DualPdfEngine {
         val y = margin
 
         PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
-            cs.setNonStrokingColor(250, 250, 250)
+            cs.setNonStrokingColor(250f / 255f, 250f / 255f, 250f / 255f)
             cs.addRect(x, y, stampW, stampH)
             cs.fill()
-            cs.setStrokingColor(40, 40, 40)
+            cs.setStrokingColor(40f / 255f, 40f / 255f, 40f / 255f)
             cs.setLineWidth(1f)
             cs.addRect(x, y, stampW, stampH)
             cs.stroke()
             cs.drawImage(qrImage, x + 6f, y + 6f, 60f, 60f)
 
             cs.beginText()
-            cs.setNonStrokingColor(0, 0, 0)
+            cs.setNonStrokingColor(0f, 0f, 0f)
             cs.setFont(PDType1Font.HELVETICA_BOLD, 7.5f)
             cs.newLineAtOffset(x + 74f, y + 54f)
             cs.showText("SEALPROOF VERIFIED")
@@ -235,9 +236,7 @@ object DualPdfEngine {
             embeddedFile = ef
         }
         val names = doc.documentCatalog.names ?: PDDocumentNameDictionary(doc.documentCatalog)
-        val efTree = names.embeddedFiles ?: PDNameTreeNode<PDComplexFileSpecification>(
-            org.bouncycastle.util.encoders.Hex::class.java.let { PDComplexFileSpecification::class.java }
-        )
+        val efTree = names.embeddedFiles ?: PDEmbeddedFilesNameTreeNode()
         efTree.names = mapOf(MANIFEST_NAME to fs)
         names.embeddedFiles = efTree
         doc.documentCatalog.names = names

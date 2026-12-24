@@ -99,11 +99,12 @@ enum CryptoEngine {
         guard status == errSecSuccess,
               let list = items as? [[String: Any]],
               let first = list.first,
-              let identity = first[kSecImportItemIdentity as String] as! SecIdentity? else {
+              let rawIdentity = first[kSecImportItemIdentity as String] else {
             throw NSError(domain: "SealProof.PKCS12", code: Int(status), userInfo: [
                 NSLocalizedDescriptionKey: "Unable to unlock PKCS#12 certificate archive."
             ])
         }
+        let identity = rawIdentity as! SecIdentity
         var certRef: SecCertificate?
         SecIdentityCopyCertificate(identity, &certRef)
         guard let cert = certRef else {
