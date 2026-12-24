@@ -8,7 +8,6 @@ export interface Translations {
     verify: string;
     envelopes: string;
     developers: string;
-    admin: string;
     cta: string;
   };
   hero: {
@@ -85,7 +84,6 @@ export const translations: Record<Locale, Translations> = {
       verify: 'Verify',
       envelopes: 'Multi party',
       developers: 'API',
-      admin: 'Admin',
       cta: 'Sign a PDF',
     },
     hero: {
@@ -229,8 +227,8 @@ export const translations: Record<Locale, Translations> = {
           a: 'The recomputed ByteRange SHA-256 digest will no longer match the embedded PKCS#7 message digest, and verification immediately flags the file as tampered.',
         },
         {
-          q: 'Is the admin console protected against unauthorized URL access?',
-          a: 'Yes. All admin API routes enforce server side HMAC signed HttpOnly SameSite=Strict session cookies, PBKDF2 password verification, strict Zod input validation, rate limiting, and fail closed behavior when secrets are absent.',
+          q: 'Does SealProof require user accounts or store an admin backdoor?',
+          a: 'No. SealProof has no user accounts and no admin panel. Every API endpoint enforces strict Zod input schemas, rate limiting, security headers, and zero upload document boundaries.',
         },
       ],
     },
@@ -251,8 +249,8 @@ export const translations: Record<Locale, Translations> = {
       copyright: 'SealProof. All rights reserved.',
     },
     cookieBanner: {
-      title: 'Minimal cookie notice',
-      body: 'We use strictly necessary storage for language preference and protected admin session cookies. We do not run advertising trackers.',
+      title: 'Minimal storage notice',
+      body: 'We use strictly necessary browser storage for language preference and this notice. We do not set tracking cookies or run analytics scripts.',
       accept: 'Accept essential',
       reject: 'Keep minimal',
       learnMore: 'Cookie policy',
@@ -266,7 +264,6 @@ export const translations: Record<Locale, Translations> = {
       verify: 'যাচাই',
       envelopes: 'মাল্টি পার্টি',
       developers: 'এপিআই',
-      admin: 'অ্যাডমিন',
       cta: 'পিডিএফ সাইন করুন',
     },
     hero: {
@@ -410,8 +407,8 @@ export const translations: Record<Locale, Translations> = {
           a: 'পুনরায় হিসাব করা ByteRange SHA-256 হ্যাশ আর PKCS#7 ডাইজেস্ট মিলবে না এবং ভেরিফায়ার সাথে সাথে ফাইলটিকে পরিবর্তিত হিসেবে চিহ্নিত করবে।',
         },
         {
-          q: 'অ্যাডমিন প্যানেল কি শুধু URL বদলালে খুলে যায়?',
-          a: 'না। সব অ্যাডমিন এপিআই সার্ভার সাইড HMAC সাইনড HttpOnly SameSite=Strict কুকি, PBKDF2 পাসওয়ার্ড যাচাই, Zod ভ্যালিডেশন ও রেট লিমিটিং দ্বারা সুরক্ষিত।',
+          q: 'SealProof-এ কি কোনো অ্যাকাউন্ট বা অ্যাডমিন প্যানেল আছে?',
+          a: 'না। SealProof-এ কোনো ইউজার অ্যাকাউন্ট বা অ্যাডমিন প্যানেল নেই। প্রতিটি এপিআই কঠোর Zod স্কিমা, রেট লিমিটিং, সিকিউরিটি হেডার এবং জিরো আপলোড নীতি মেনে চলে।',
         },
       ],
     },
@@ -432,8 +429,8 @@ export const translations: Record<Locale, Translations> = {
       copyright: 'SealProof. সর্বস্বত্ব সংরক্ষিত।',
     },
     cookieBanner: {
-      title: 'প্রয়োজনীয় কুকি বিজ্ঞপ্তি',
-      body: 'ভাষা নির্বাচন ও সুরক্ষিত অ্যাডমিন সেশন পরিচালনার জন্য কেবল অত্যাবশ্যকীয় স্টোরেজ ব্যবহৃত হয়। কোনো বিজ্ঞাপন ট্র্যাকার নেই।',
+      title: 'প্রয়োজনীয় স্টোরেজ বিজ্ঞপ্তি',
+      body: 'ভাষা নির্বাচন ও এই বিজ্ঞপ্তির পছন্দ মনে রাখার জন্য কেবল অত্যাবশ্যকীয় ব্রাউজার স্টোরেজ ব্যবহৃত হয়। কোনো ট্র্যাকার বা বিজ্ঞাপন কুকি নেই।',
       accept: 'প্রয়োজনীয় গ্রহণ করুন',
       reject: 'ন্যূনতম রাখুন',
       learnMore: 'কুকি নীতি',

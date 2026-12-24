@@ -102,8 +102,8 @@ export function DevelopersPage() {
           <ul className="space-y-2 body-6 text-[#8A8A8A]">
             <li>Strict Zod schemas block extra fields and document payloads.</li>
             <li>CSP, HSTS, X-Frame-Options DENY, and nosniff headers on every response.</li>
-            <li>Per IP sliding window rate limiting on auth and write routes.</li>
-            <li>Admin routes fail closed unless server secrets are explicitly configured.</li>
+            <li>Per IP sliding window rate limiting on timestamp, log anchoring, and envelope routes.</li>
+            <li>Zero accounts and no admin panel attack surface.</li>
           </ul>
         </div>
       </section>

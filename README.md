@@ -19,20 +19,17 @@ flowchart LR
     LOGS["POST /api/v1/logs"]
     VER["GET /api/v1/verify/:logId"]
     ENV["/api/v1/envelopes"]
-    ADM["/api/admin/* (HMAC HttpOnly Cookie + PBKDF2)"]
   end
 
   subgraph Storage["Cloudflare D1 (Hash Only Schema)"]
     T1["transparency_logs"]
     T2["envelopes & envelope_signers"]
-    T3["api_keys & audit_events"]
   end
 
   HASH -->|64 char SHA-256 only| TSA
   SIGN -->|Hashes + fingerprints only| LOGS
   LOGS --> T1
   ENV --> T2
-  ADM --> T3
   VER --> T1
 ```
 
@@ -70,7 +67,7 @@ sequenceDiagram
 | Raw PDF document & private keys | Cloud exposure or interception | Processed strictly in browser RAM. API Zod `.strict()` schemas reject unknown keys and binary payloads. |
 | Post signature PDF tampering | Silent edit of signed content | Detached PKCS#7 `messageDigest` verified against exact `/ByteRange` slices plus ECDSA P-256 and ML-DSA-65 manifest verification. |
 | Quantum adversary (harvest now, decrypt later) | Future break of RSA/ECDSA | Dual signature embeds FIPS 204 **ML-DSA-65** lattice signature over the canonical binding payload. |
-| Admin URL traversal (`/admin`, `/api/admin/*`) | Unauthorized dashboard/API access | Server side HMAC-SHA256 signed `HttpOnly`, `Secure`, `SameSite=Strict` session cookies, PBKDF2-SHA256 password verification, constant time compare, fail closed when Worker secrets are unset. |
+| Accounts / admin surface | Unauthorized dashboard/API access | Removed completely. SealProof has zero accounts and no admin panel. |
 | Brute force / abuse | Credential stuffing or log spam | Per IP sliding window rate limiter on login, anchoring, timestamp, and envelope endpoints. |
 | Browser injection / clickjacking | XSS, framing, MIME sniffing | `Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`. |
 | SQL injection | Crafted queries against D1 | All D1 queries use parameterized `.prepare(...).bind(...)` statements. |
@@ -101,11 +98,6 @@ Schema migration is located at [`migrations/0001_init.sql`](migrations/0001_init
 | `GET` | `/api/v1/envelopes` | List masked multi party envelope summaries |
 | `POST` | `/api/v1/envelopes` | Create hash only envelope and issue one time signer invite links |
 | `GET` | `/api/v1/envelopes/invite/:token` | Resolve signer invite token |
-| `POST` | `/api/admin/login` | Admin login (rate limited, sets HttpOnly signed cookie) |
-| `GET` | `/api/admin/overview` | Protected admin overview (requires valid session cookie) |
-| `POST` | `/api/admin/api-keys` | Mint hashed API key (admin role required) |
-| `DELETE` | `/api/admin/api-keys/:id` | Revoke API key |
-| `POST` | `/api/admin/envelopes/:id/revoke` | Revoke multi party envelope |
 
 ## Local Development
 
@@ -117,12 +109,7 @@ npm test
 npm run build
 ```
 
-To enable the protected `/admin` console in Cloudflare Workers, configure these Worker secrets:
-
-- `ADMIN_EMAIL`
-- `ADMIN_PASSWORD_HASH` (format: `pbkdf2$<iterations>$<saltHex>$<derivedHex>`)
-- `SESSION_SECRET` (random 32+ byte secret)
-- `TSA_SECRET` (random 32+ byte secret for edge timestamp attestation)
+The edge timestamp attestation secret (`TSA_SECRET`) is configured on Cloudflare Pages production secrets.
 
 ## Pages & Compliance
 
@@ -131,5 +118,4 @@ To enable the protected `/admin` console in Cloudflare Workers, configure these 
 - `/verify` & `/verify/:logId` — Local PDF ByteRange/ML-DSA verifier & QR log lookup
 - `/envelopes` — Multi party hash only signing envelopes
 - `/developers` — API reference & live tester
-- `/admin` — Fortress protected administrator console
 - `/privacy-policy`, `/terms`, `/cookies`, `/.well-known/security.txt`, `/robots.txt`, `/sitemap.xml`

@@ -9,7 +9,6 @@ import { SignPage } from './pages/SignPage';
 import { VerifyPage } from './pages/VerifyPage';
 import { EnvelopesPage } from './pages/EnvelopesPage';
 import { DevelopersPage } from './pages/DevelopersPage';
-import { AdminPage } from './pages/AdminPage';
 import { CookiesPage, NotFoundPage, PrivacyPolicyPage, TermsPage } from './pages/LegalPages';
 
 export default function App() {
@@ -45,7 +44,6 @@ export default function App() {
           <Route path="/verify/:logId" element={<VerifyPage />} />
           <Route path="/envelopes" element={<EnvelopesPage />} />
           <Route path="/developers" element={<DevelopersPage />} />
-          <Route path="/admin" element={<AdminPage />} />
           <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
           <Route path="/terms" element={<TermsPage />} />
           <Route path="/cookies" element={<CookiesPage />} />

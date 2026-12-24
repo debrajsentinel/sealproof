@@ -1,6 +1,4 @@
 import type {
-  ApiKeySummary,
-  AuditEvent,
   EnvelopeRecord,
   TimestampReceipt,
   TransparencyLogEntry,
@@ -112,69 +110,5 @@ export const api = {
       envelope: EnvelopeRecord;
       signer: { id: string; slotOrder: number; name: string; role: string; status: string; signedAt: string | null };
     }>(res);
-  },
-
-  async adminStatus() {
-    const res = await fetch('/api/admin/status', { credentials: 'include' });
-    return parseJsonOrThrow<{
-      configured: boolean;
-      authenticated: boolean;
-      user?: { email: string; role: string } | null;
-    }>(res);
-  },
-
-  async adminLogin(email: string, password: string) {
-    const res = await fetch('/api/admin/login', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    return parseJsonOrThrow<{ authenticated: boolean; user: { email: string; role: string } }>(res);
-  },
-
-  async adminLogout() {
-    const res = await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' });
-    return parseJsonOrThrow<{ ok: boolean }>(res);
-  },
-
-  async adminOverview() {
-    const res = await fetch('/api/admin/overview', { credentials: 'include' });
-    return parseJsonOrThrow<{
-      persistence: string;
-      integrity: ChainIntegrity;
-      logs: TransparencyLogEntry[];
-      envelopes: EnvelopeRecord[];
-      apiKeys: ApiKeySummary[];
-      audit: AuditEvent[];
-    }>(res);
-  },
-
-  async adminCreateApiKey(name: string, role: 'integrator' | 'auditor') {
-    const res = await fetch('/api/admin/api-keys', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, role }),
-    });
-    return parseJsonOrThrow<{ apiKey: ApiKeySummary; plaintextKey: string }>(res);
-  },
-
-  async adminRevokeApiKey(id: string) {
-    const res = await fetch(`/api/admin/api-keys/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    return parseJsonOrThrow<{ ok: boolean }>(res);
-  },
-
-  async adminRevokeEnvelope(id: string) {
-    const res = await fetch(`/api/admin/envelopes/${encodeURIComponent(id)}/revoke`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: 'Revoked by administrator' }),
-    });
-    return parseJsonOrThrow<{ ok: boolean }>(res);
   },
 };

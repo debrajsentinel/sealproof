@@ -26,7 +26,6 @@ export function Navbar() {
     { to: '/verify', label: t.nav.verify },
     { to: '/envelopes', label: t.nav.envelopes },
     { to: '/developers', label: t.nav.developers },
-    { to: '/admin', label: t.nav.admin },
   ];
 
   const isActive = (to: string) =>

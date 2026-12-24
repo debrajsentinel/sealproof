@@ -1,7 +1,5 @@
 import { Hono } from 'hono';
 import {
-  AdminLoginSchema,
-  CreateApiKeySchema,
   CreateEnvelopeSchema,
   LogAnchorRequestSchema,
   TimestampRequestSchema,
@@ -10,19 +8,10 @@ import {
 } from '../shared/schemas';
 import { randomId, sha256Hex } from '../shared/utils';
 import {
-  COOKIE_NAME,
   applySecurityHeaders,
-  buildClearSessionCookie,
-  buildSessionCookie,
   checkRateLimit,
-  hashClientIp,
   hmacSha256Hex,
   maskEmail,
-  parseCookies,
-  signSessionToken,
-  verifyPasswordAgainstEnv,
-  verifySessionToken,
-  type SessionPayload,
 } from './security';
 import { D1SealStore, MemorySealStore, type SealStore } from './store';
 
@@ -32,15 +21,11 @@ export interface Env {
   APP_NAME?: string;
   APP_ORIGIN?: string;
   TSA_ISSUER?: string;
-  ADMIN_EMAIL?: string;
-  ADMIN_PASSWORD_HASH?: string;
-  SESSION_SECRET?: string;
   TSA_SECRET?: string;
 }
 
 type Variables = {
   store: SealStore;
-  adminSession?: SessionPayload;
 };
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
@@ -149,7 +134,7 @@ app.post('/api/v1/timestamp', async (c) => {
     return c.json({ error: 'Invalid timestamp request.', issues: parsed.error.issues }, 400);
   }
   const nonce = parsed.data.nonce ?? randomId('n', 8);
-  const secret = c.env.TSA_SECRET ?? c.env.SESSION_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
+  const secret = c.env.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
   const receipt = await issueTimestamp(
     parsed.data.messageImprint,
     nonce,
@@ -184,7 +169,7 @@ app.post('/api/v1/logs', async (c) => {
     );
   }
   const store = c.get('store');
-  const secret = c.env.TSA_SECRET ?? c.env.SESSION_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
+  const secret = c.env.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
   const tsa = await issueTimestamp(
     parsed.data.docHash,
     randomId('n', 8),
@@ -296,149 +281,6 @@ app.get('/api/v1/envelopes/:id', async (c) => {
     return c.json({ error: 'Envelope not found.' }, 404);
   }
   return c.json({ envelope: sanitizeEnvelopePublic(env) });
-});
-
-// ---- Fortress-Protected Admin Routes ----
-app.get('/api/admin/status', async (c) => {
-  const configured = Boolean(c.env.ADMIN_EMAIL && c.env.ADMIN_PASSWORD_HASH && c.env.SESSION_SECRET);
-  if (!configured) {
-    return c.json({ configured: false, authenticated: false });
-  }
-  const cookies = parseCookies(c.req.header('cookie'));
-  const token = cookies[COOKIE_NAME];
-  const session = token ? await verifySessionToken(token, c.env.SESSION_SECRET!) : null;
-  return c.json({
-    configured: true,
-    authenticated: Boolean(session),
-    user: session ? { email: session.sub, role: session.role } : null,
-  });
-});
-
-app.post('/api/admin/login', async (c) => {
-  const ip = getClientIp(c.req.raw);
-  const rl = checkRateLimit(`admin_login:${ip}`, 8, 5 * 60_000);
-  if (!rl.allowed) {
-    return c.json({ error: `Too many sign in attempts. Retry in ${rl.retryAfterSec}s.` }, 429);
-  }
-
-  const adminEmail = c.env.ADMIN_EMAIL;
-  const adminHash = c.env.ADMIN_PASSWORD_HASH;
-  const sessionSecret = c.env.SESSION_SECRET;
-  if (!adminEmail || !adminHash || !sessionSecret) {
-    return c.json(
-      { error: 'Admin authentication is locked because Worker secrets are not configured.' },
-      503
-    );
-  }
-
-  const raw = await c.req.json().catch(() => null);
-  const parsed = AdminLoginSchema.safeParse(raw);
-  if (!parsed.success) {
-    return c.json({ error: 'Provide a valid email and password.' }, 400);
-  }
-
-  const ipHash = await hashClientIp(ip, sessionSecret);
-  const emailOk = parsed.data.email.toLowerCase() === adminEmail.toLowerCase();
-  const pwOk = await verifyPasswordAgainstEnv(parsed.data.password, adminHash);
-  if (!emailOk || !pwOk) {
-    await c.get('store').recordAudit(parsed.data.email, 'admin.login', 'session', ipHash, 'denied');
-    return c.json({ error: 'Invalid credentials.' }, 401);
-  }
-
-  const token = await signSessionToken({ sub: adminEmail, role: 'admin' }, sessionSecret);
-  const isHttps = c.req.url.startsWith('https://');
-  c.header('Set-Cookie', buildSessionCookie(token, isHttps));
-  await c.get('store').recordAudit(adminEmail, 'admin.login', 'session', ipHash, 'ok');
-  return c.json({ authenticated: true, user: { email: adminEmail, role: 'admin' } });
-});
-
-app.post('/api/admin/logout', (c) => {
-  const isHttps = c.req.url.startsWith('https://');
-  c.header('Set-Cookie', buildClearSessionCookie(isHttps));
-  return c.json({ ok: true });
-});
-
-// Middleware protecting every remaining /api/admin/* endpoint
-app.use('/api/admin/*', async (c, next) => {
-  if (c.req.path === '/api/admin/status' || c.req.path === '/api/admin/login' || c.req.path === '/api/admin/logout') {
-    return next();
-  }
-  const secret = c.env.SESSION_SECRET;
-  if (!secret) {
-    return c.json({ error: 'Admin routes are fail closed without SESSION_SECRET.' }, 503);
-  }
-  const cookies = parseCookies(c.req.header('cookie'));
-  const token = cookies[COOKIE_NAME];
-  const session = token ? await verifySessionToken(token, secret) : null;
-  if (!session) {
-    return c.json({ error: 'Authentication required.' }, 401);
-  }
-  c.set('adminSession', session);
-  return next();
-});
-
-app.get('/api/admin/overview', async (c) => {
-  const store = c.get('store');
-  const [integrity, logs, envelopes, apiKeys, audit] = await Promise.all([
-    store.verifyChain(),
-    store.listLogs(50),
-    store.listEnvelopes(50),
-    store.listApiKeys(),
-    store.listAudit(50),
-  ]);
-  return c.json({
-    persistence: c.env.DB ? 'cloudflare_d1' : 'memory_ephemeral',
-    integrity,
-    logs,
-    envelopes,
-    apiKeys,
-    audit,
-  });
-});
-
-app.post('/api/admin/api-keys', async (c) => {
-  const session = c.get('adminSession')!;
-  if (session.role !== 'admin') {
-    return c.json({ error: 'Insufficient role privileges.' }, 403);
-  }
-  const raw = await c.req.json().catch(() => null);
-  const parsed = CreateApiKeySchema.safeParse(raw);
-  if (!parsed.success) {
-    return c.json({ error: 'Invalid API key payload.', issues: parsed.error.issues }, 400);
-  }
-  const secretPart = randomId('sp_live', 16);
-  const keyPrefix = secretPart.slice(0, 14);
-  const keyHash = await sha256Hex(secretPart);
-  const summary = await c.get('store').createApiKey(parsed.data.name, parsed.data.role, keyPrefix, keyHash);
-  const ipHash = await hashClientIp(getClientIp(c.req.raw), c.env.SESSION_SECRET ?? 'sp');
-  await c.get('store').recordAudit(session.sub, 'apikey.create', summary.id, ipHash, 'ok');
-  return c.json({ apiKey: summary, plaintextKey: secretPart }, 201);
-});
-
-app.delete('/api/admin/api-keys/:id', async (c) => {
-  const session = c.get('adminSession')!;
-  if (session.role !== 'admin') {
-    return c.json({ error: 'Insufficient role privileges.' }, 403);
-  }
-  const id = c.req.param('id');
-  const ok = await c.get('store').revokeApiKey(id);
-  if (!ok) return c.json({ error: 'API key not found.' }, 404);
-  const ipHash = await hashClientIp(getClientIp(c.req.raw), c.env.SESSION_SECRET ?? 'sp');
-  await c.get('store').recordAudit(session.sub, 'apikey.revoke', id, ipHash, 'ok');
-  return c.json({ ok: true });
-});
-
-app.post('/api/admin/envelopes/:id/revoke', async (c) => {
-  const session = c.get('adminSession')!;
-  if (session.role !== 'admin') {
-    return c.json({ error: 'Insufficient role privileges.' }, 403);
-  }
-  const id = c.req.param('id');
-  const ok = await c.get('store').revokeEnvelope(id);
-  if (!ok) return c.json({ error: 'Envelope not found.' }, 404);
-  const ipHash = await hashClientIp(getClientIp(c.req.raw), c.env.SESSION_SECRET ?? 'sp');
-  await c.get('store').recordAudit(session.sub, 'envelope.revoke', id, ipHash, 'ok');
-  return c.json({ ok: true });
 });
 
 // Unknown API routes return JSON 404

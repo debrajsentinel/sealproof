@@ -33,9 +33,9 @@ export function PrivacyPolicyPage() {
         </p>
       </section>
       <section className="space-y-2">
-        <h2 className="title-1 text-white">Security logs and IP hashing</h2>
+        <h2 className="title-1 text-white">Abuse protection and IP hashing</h2>
         <p>
-          Administrative security events record a truncated salted SHA-256 hash of the client IP address rather than plaintext IP addresses for rate limiting and audit integrity.
+          Edge rate limiting protects public API endpoints without storing raw document data or building user profiles.
         </p>
       </section>
     </LegalShell>
@@ -73,7 +73,7 @@ export function CookiesPage() {
       <section className="space-y-2">
         <h2 className="title-1 text-white">Essential storage only</h2>
         <p>
-          SealProof uses local browser storage to remember your selected language (English or Bangla) and cookie preference, plus an HttpOnly SameSite=Strict session cookie strictly for authenticated administrator sessions.
+          SealProof has no user accounts or admin panel and uses local browser storage solely to remember your selected language (English or Bangla) and storage preference.
         </p>
       </section>
       <section className="space-y-2">
