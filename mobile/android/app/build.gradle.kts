@@ -52,7 +52,8 @@ android {
                 "META-INF/DEPENDENCIES",
                 "META-INF/*.SF",
                 "META-INF/*.DSA",
-                "META-INF/*.RSA"
+                "META-INF/*.RSA",
+                "META-INF/versions/**"
             )
         }
     }
