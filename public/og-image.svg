@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <rect width="1200" height="630" fill="#000000"/>
+  <rect x="40" y="40" width="1120" height="550" rx="24" fill="#181818" stroke="#272727" stroke-width="2"/>
+  <path d="M120 140L152 156V178C152 197 138.4 211.2 120 216C101.6 211.2 88 197 88 178V156L120 140Z" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M107 177L116 186L134 167" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="176" y="190" fill="#FFFFFF" font-family="system-ui, sans-serif" font-size="36" font-weight="600">SealProof</text>
+  <text x="88" y="320" fill="#FFFFFF" font-family="system-ui, sans-serif" font-size="64" font-weight="600">Sign every PDF with</text>
+  <text x="88" y="394" fill="#9B9B9B" font-family="system-ui, sans-serif" font-size="64" font-weight="600">dual cryptographic proof</text>
+  <text x="88" y="476" fill="#8A8A8A" font-family="monospace" font-size="22">PAdES PKCS#7  ·  ML-DSA-65  ·  WebAuthn  ·  Merkle Transparency Log</text>
+</svg>

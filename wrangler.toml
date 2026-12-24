@@ -1,0 +1,20 @@
+name = "sealproof"
+main = "dist/worker.js"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist/client"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# D1 database binding (provisioned via Cloudflare MCP)
+[[d1_databases]]
+binding = "DB"
+database_name = "sealproof-ledger"
+database_id = "0309ccc1-573a-4da9-9154-9b870d0e5290"
+
+[vars]
+APP_NAME = "SealProof"
+APP_ORIGIN = "https://sealproof.workers.dev"
+TSA_ISSUER = "SealProof Edge Timestamp Authority"

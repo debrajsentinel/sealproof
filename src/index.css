@@ -1,0 +1,175 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --ease-seal: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html {
+    background-color: #000000;
+    color: #ffffff;
+    font-family: 'Geist Sans', 'Noto Sans Bengali', system-ui, sans-serif;
+    scroll-behavior: smooth;
+    overflow-x: hidden;
+  }
+
+  body {
+    background-color: #000000;
+    color: #ffffff;
+    overflow-x: hidden;
+    font-style: normal;
+  }
+
+  * {
+    font-style: normal;
+  }
+
+  :focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+  }
+}
+
+/* Named text styles from landing-page-design B1 */
+@layer components {
+  .heading-1 {
+    @apply text-4xl sm:text-5xl md:text-6xl font-semibold tracking-tight;
+    text-wrap: balance;
+  }
+  .heading-2 {
+    @apply text-3xl sm:text-4xl md:text-5xl font-semibold tracking-tight;
+    text-wrap: balance;
+  }
+  .heading-3 {
+    @apply text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight;
+    text-wrap: balance;
+  }
+  .heading-4 {
+    @apply text-2xl md:text-3xl font-semibold tracking-tight;
+    text-wrap: balance;
+  }
+  .heading-5 {
+    @apply text-xl md:text-2xl font-semibold tracking-tight;
+    text-wrap: balance;
+  }
+  .heading-6 {
+    @apply text-lg md:text-xl font-semibold tracking-tight;
+    text-wrap: balance;
+  }
+
+  .title-1 {
+    @apply text-xl font-medium;
+  }
+  .title-2 {
+    @apply text-lg font-medium;
+  }
+  .title-3 {
+    @apply text-base font-medium;
+  }
+  .title-4 {
+    @apply text-sm font-medium;
+  }
+  .title-5 {
+    @apply text-xs font-medium;
+  }
+
+  .body-1 {
+    @apply text-base font-semibold;
+    text-wrap: pretty;
+  }
+  .body-2 {
+    @apply text-base font-medium;
+    text-wrap: pretty;
+  }
+  .body-3 {
+    @apply text-base font-normal;
+    text-wrap: pretty;
+  }
+  .body-4 {
+    @apply text-sm font-semibold;
+    text-wrap: pretty;
+  }
+  .body-5 {
+    @apply text-sm font-medium;
+    text-wrap: pretty;
+  }
+  .body-6 {
+    @apply text-sm font-normal;
+    text-wrap: pretty;
+  }
+
+  .button-lg {
+    @apply text-lg font-semibold;
+  }
+  .button-md {
+    @apply text-base font-semibold;
+  }
+  .button-sm {
+    @apply text-sm font-semibold;
+  }
+  .button-xsm {
+    @apply text-xs font-semibold;
+  }
+
+  .caption-1 {
+    @apply text-sm font-medium;
+  }
+  .caption-2 {
+    @apply text-sm font-normal;
+  }
+  .caption-3 {
+    @apply text-xs font-semibold;
+  }
+  .caption-4 {
+    @apply text-xs font-medium;
+  }
+  .caption-5 {
+    @apply text-xs font-normal;
+  }
+
+  .hero-heading-gradient {
+    background-image: linear-gradient(90deg, #ffffff 0%, #9b9b9b 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-white text-black px-3 py-2 button-sm transition-all duration-300 ease-seal hover:bg-[#e5e5e5] active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#1F1F1F] text-white border border-[#313131] px-3 py-2 button-sm transition-all duration-300 ease-seal hover:bg-[#272727] active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg text-[#B3B3B3] px-3 py-2 button-sm transition-all duration-300 ease-seal hover:text-white hover:bg-[#181818] active:scale-[0.98];
+  }
+
+  .surface-card {
+    @apply bg-[#181818] border border-[#272727] rounded-2xl;
+  }
+
+  .surface-inset {
+    @apply bg-[#1F1F1F] border border-[#272727] rounded-lg;
+  }
+}
+
+/* Reduced motion compliance (B7 & B11) */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .reveal-item {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: opacity 250ms ease !important;
+  }
+  .tagline-word {
+    opacity: 1 !important;
+    transition: none !important;
+  }
+}

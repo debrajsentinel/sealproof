@@ -1,0 +1,399 @@
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa';
+import forge from 'node-forge';
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFRawStream,
+  PDFString,
+  decodePDFRawStream,
+} from 'pdf-lib';
+import type { DualProofManifest } from '../../shared/schemas';
+import { base64ToBytes, hexToBytes, sha256Hex } from './hex';
+import { MANIFEST_ATTACHMENT_NAME } from './pdfEngine';
+
+export interface PdfVerificationReport {
+  fileSha256: string;
+  fileSizeBytes: number;
+  hasPdfSignature: boolean;
+  byteRangeValid: boolean;
+  padesIntegrityValid: boolean;
+  padesSignerCn: string | null;
+  padesIssuerCn: string | null;
+  padesCertFingerprint: string | null;
+  padesSigningTime: string | null;
+  padesDigestMatch: boolean;
+  padesSignatureValid: boolean;
+  hasSealProofManifest: boolean;
+  ecdsaManifestValid: boolean | null;
+  mlDsaManifestValid: boolean | null;
+  manifest: DualProofManifest | null;
+  errors: string[];
+  overallStatus: 'verified_dual' | 'verified_pades_only' | 'invalid_tampered' | 'unsigned';
+}
+
+function asciiIndexOf(haystack: Uint8Array, needle: string, start = 0): number {
+  const target = new TextEncoder().encode(needle);
+  outer: for (let i = start; i <= haystack.length - target.length; i++) {
+    for (let j = 0; j < target.length; j++) {
+      if (haystack[i + j] !== target[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function parseByteRangeFromPdf(pdfBytes: Uint8Array): {
+  byteRange: [number, number, number, number];
+  contentsHex: string;
+} | null {
+  let lastBr = -1;
+  let cursor = 0;
+  while (true) {
+    const found = asciiIndexOf(pdfBytes, '/ByteRange', cursor);
+    if (found === -1) break;
+    lastBr = found;
+    cursor = found + 10;
+  }
+  if (lastBr === -1) return null;
+
+  const openBracket = asciiIndexOf(pdfBytes, '[', lastBr);
+  const closeBracket = asciiIndexOf(pdfBytes, ']', openBracket + 1);
+  if (openBracket === -1 || closeBracket === -1) return null;
+
+  const brStr = new TextDecoder('ascii').decode(pdfBytes.subarray(openBracket + 1, closeBracket));
+  const nums = brStr.trim().split(/\s+/).map((n) => Number(n));
+  if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
+
+  const br: [number, number, number, number] = [nums[0], nums[1], nums[2], nums[3]];
+  const contentsStart = br[0] + br[1];
+  const contentsEnd = br[2];
+  if (contentsEnd <= contentsStart || contentsEnd > pdfBytes.length) return null;
+
+  const rawSlice = new TextDecoder('ascii').decode(pdfBytes.subarray(contentsStart, contentsEnd)).trim();
+  if (!rawSlice.startsWith('<') || !rawSlice.endsWith('>')) return null;
+
+  const stripped = rawSlice.slice(1, -1).replace(/\s+/g, '');
+  return { byteRange: br, contentsHex: stripped };
+}
+
+function trimDerPadding(rawBytes: Uint8Array): Uint8Array {
+  // DER SEQUENCE starts with 0x30 and encodes exact length in header bytes
+  if (rawBytes.length < 4 || rawBytes[0] !== 0x30) return rawBytes;
+  const lenByte = rawBytes[1];
+  if ((lenByte & 0x80) === 0) {
+    return rawBytes.subarray(0, 2 + lenByte);
+  }
+  const numLenBytes = lenByte & 0x7f;
+  if (numLenBytes === 0 || numLenBytes > 4 || rawBytes.length < 2 + numLenBytes) return rawBytes;
+  let totalLen = 0;
+  for (let i = 0; i < numLenBytes; i++) {
+    totalLen = (totalLen << 8) | rawBytes[2 + i];
+  }
+  const end = 2 + numLenBytes + totalLen;
+  if (end <= rawBytes.length) return rawBytes.subarray(0, end);
+  return rawBytes;
+}
+
+async function extractEmbeddedManifest(pdfBytes: Uint8Array): Promise<DualProofManifest | null> {
+  try {
+    const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+    const namesDict = doc.catalog.lookup(PDFName.of('Names'));
+    if (!(namesDict instanceof PDFDict)) return null;
+    const embeddedFiles = namesDict.lookup(PDFName.of('EmbeddedFiles'));
+    if (!(embeddedFiles instanceof PDFDict)) return null;
+
+    const searchNode = (node: PDFDict): DualProofManifest | null => {
+      const namesArr = node.lookup(PDFName.of('Names'));
+      if (namesArr instanceof PDFArray) {
+        for (let i = 0; i < namesArr.size() - 1; i += 2) {
+          const nameObj = namesArr.lookup(i);
+          const specObj = namesArr.lookup(i + 1);
+          let label = '';
+          if (nameObj instanceof PDFString || nameObj instanceof PDFHexString) {
+            label = nameObj.decodeText();
+          } else if (nameObj) {
+            label = nameObj.toString();
+          }
+          if (!label.includes(MANIFEST_ATTACHMENT_NAME)) continue;
+          if (!(specObj instanceof PDFDict)) continue;
+          const ef = specObj.lookup(PDFName.of('EF'));
+          if (!(ef instanceof PDFDict)) continue;
+          const streamObj = ef.lookup(PDFName.of('F'));
+          if (streamObj instanceof PDFRawStream) {
+            const decoded = decodePDFRawStream(streamObj).decode();
+            const jsonText = new TextDecoder('utf-8').decode(decoded);
+            const parsed = JSON.parse(jsonText) as DualProofManifest;
+            if (parsed.version === 'sealproof.v1') {
+              return parsed;
+            }
+          }
+        }
+      }
+      const kidsArr = node.lookup(PDFName.of('Kids'));
+      if (kidsArr instanceof PDFArray) {
+        for (let i = 0; i < kidsArr.size(); i++) {
+          const kid = kidsArr.lookup(i);
+          if (kid instanceof PDFDict) {
+            const found = searchNode(kid);
+            if (found) return found;
+          }
+        }
+      }
+      return null;
+    };
+
+    const direct = searchNode(embeddedFiles);
+    if (direct) return direct;
+
+    // Fallback: inspect indirect file spec objects referencing sealproof.manifest.json
+    for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFDict)) continue;
+      const uf = obj.lookup(PDFName.of('UF')) ?? obj.lookup(PDFName.of('F'));
+      let fname = '';
+      if (uf instanceof PDFString || uf instanceof PDFHexString) {
+        fname = uf.decodeText();
+      }
+      if (!fname.includes(MANIFEST_ATTACHMENT_NAME)) continue;
+      const ef = obj.lookup(PDFName.of('EF'));
+      if (!(ef instanceof PDFDict)) continue;
+      const streamObj = ef.lookup(PDFName.of('F'));
+      if (streamObj instanceof PDFRawStream) {
+        const decoded = decodePDFRawStream(streamObj).decode();
+        const jsonText = new TextDecoder('utf-8').decode(decoded);
+        const parsed = JSON.parse(jsonText) as DualProofManifest;
+        if (parsed.version === 'sealproof.v1') return parsed;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyPdfDual(pdfBytes: Uint8Array): Promise<PdfVerificationReport> {
+  const fileSha256 = await sha256Hex(pdfBytes);
+  const errors: string[] = [];
+
+  const parsedBr = parseByteRangeFromPdf(pdfBytes);
+  if (!parsedBr) {
+    return {
+      fileSha256,
+      fileSizeBytes: pdfBytes.length,
+      hasPdfSignature: false,
+      byteRangeValid: false,
+      padesIntegrityValid: false,
+      padesSignerCn: null,
+      padesIssuerCn: null,
+      padesCertFingerprint: null,
+      padesSigningTime: null,
+      padesDigestMatch: false,
+      padesSignatureValid: false,
+      hasSealProofManifest: false,
+      ecdsaManifestValid: null,
+      mlDsaManifestValid: null,
+      manifest: null,
+      errors: ['No embedded PDF /ByteRange signature dictionary was found in this document.'],
+      overallStatus: 'unsigned',
+    };
+  }
+
+  const { byteRange, contentsHex } = parsedBr;
+  const byteRangeCoversWholeFile =
+    byteRange[0] === 0 && byteRange[2] + byteRange[3] === pdfBytes.length;
+
+  let padesSignerCn: string | null = null;
+  let padesIssuerCn: string | null = null;
+  let padesCertFingerprint: string | null = null;
+  let padesSigningTime: string | null = null;
+  let padesDigestMatch = false;
+  let padesSignatureValid = false;
+
+  if (!byteRangeCoversWholeFile) {
+    errors.push('PDF bytes exist outside the signed /ByteRange boundary.');
+  }
+
+  try {
+    const rawSigBytes = trimDerPadding(hexToBytes(contentsHex));
+    let binaryDer = '';
+    for (let i = 0; i < rawSigBytes.length; i++) {
+      binaryDer += String.fromCharCode(rawSigBytes[i]);
+    }
+    const asn1 = forge.asn1.fromDer(binaryDer);
+    const p7 = forge.pkcs7.messageFromAsn1(asn1) as unknown as {
+      certificates: forge.pki.Certificate[];
+      rawCapture?: {
+        signature?: string;
+        authenticatedAttributes?: forge.asn1.Asn1[];
+        digestAlgorithm?: string;
+      };
+    };
+
+    const cert = p7.certificates?.[0];
+    if (cert) {
+      padesSignerCn = cert.subject.getField('CN')?.value
+        ? String(cert.subject.getField('CN').value)
+        : null;
+      padesIssuerCn = cert.issuer.getField('CN')?.value
+        ? String(cert.issuer.getField('CN').value)
+        : null;
+      const certDer = forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes();
+      padesCertFingerprint = forge.md.sha256.create().update(certDer).digest().toHex();
+    }
+
+    // Recompute exact SHA-256 of signed ByteRange slices
+    const part1 = pdfBytes.subarray(byteRange[0], byteRange[0] + byteRange[1]);
+    const part2 = pdfBytes.subarray(byteRange[2], byteRange[2] + byteRange[3]);
+    const combined = new Uint8Array(part1.length + part2.length);
+    combined.set(part1, 0);
+    combined.set(part2, part1.length);
+    const computedDigestHex = await sha256Hex(combined);
+
+    // Check authenticatedAttributes messageDigest + verify RSA signature
+    const rawAttrs = p7.rawCapture?.authenticatedAttributes;
+    const rawSignature = p7.rawCapture?.signature;
+    if (rawAttrs && rawAttrs.length > 0) {
+      let embeddedDigestHex: string | null = null;
+      for (const attr of rawAttrs) {
+        if (attr.value && Array.isArray(attr.value) && attr.value.length >= 2) {
+          const oid = forge.asn1.derToOid(attr.value[0].value as string);
+          if (oid === forge.pki.oids.messageDigest) {
+            const setNode = attr.value[1];
+            if (Array.isArray(setNode.value) && setNode.value[0]) {
+              embeddedDigestHex = forge.util.bytesToHex(setNode.value[0].value as string);
+            }
+          } else if (oid === forge.pki.oids.signingTime) {
+            const setNode = attr.value[1];
+            if (Array.isArray(setNode.value) && setNode.value[0]) {
+              padesSigningTime = String(setNode.value[0].value);
+            }
+          }
+        }
+      }
+
+      padesDigestMatch =
+        embeddedDigestHex !== null && embeddedDigestHex.toLowerCase() === computedDigestHex.toLowerCase();
+
+      if (!padesDigestMatch) {
+        errors.push('Embedded PKCS#7 message digest does not match the PDF ByteRange contents.');
+      }
+
+      if (cert && rawSignature) {
+        // DER SET OF authenticatedAttributes (tag 0x31) is what PKCS#7 signs
+        const attrsSetAsn1 = forge.asn1.create(
+          forge.asn1.Class.UNIVERSAL,
+          forge.asn1.Type.SET,
+          true,
+          rawAttrs
+        );
+        const attrsDer = forge.asn1.toDer(attrsSetAsn1).getBytes();
+        const md = forge.md.sha256.create();
+        md.update(attrsDer);
+        const rsaPub = cert.publicKey as forge.pki.rsa.PublicKey;
+        padesSignatureValid = rsaPub.verify(md.digest().getBytes(), rawSignature);
+        if (!padesSignatureValid) {
+          errors.push('RSA cryptographic signature over PKCS#7 authenticated attributes failed.');
+        }
+      }
+    } else {
+      errors.push('PKCS#7 container is missing authenticated attributes.');
+    }
+  } catch (err) {
+    errors.push(
+      `Failed to parse PKCS#7 signature structure: ${err instanceof Error ? err.message : 'unknown error'}`
+    );
+  }
+
+  // Extract & verify dual-signature SealProof manifest (ECDSA P-256 + ML-DSA-65)
+  const manifest = await extractEmbeddedManifest(pdfBytes);
+  let ecdsaManifestValid: boolean | null = null;
+  let mlDsaManifestValid: boolean | null = null;
+
+  if (manifest) {
+    const bindingPayload = JSON.stringify({
+      v: 'sealproof.sig.v1',
+      logId: manifest.logId,
+      originalDocHash: manifest.originalDocHash,
+      signerName: manifest.signerLabel,
+      signerOrg: manifest.signerOrg,
+      reason: manifest.reason,
+      signedAt: manifest.signedAt,
+      padesCertFingerprint: manifest.classical.padesCertFingerprint,
+      webauthnAssertionHash: manifest.webauthn.bound ? manifest.webauthn.assertionHash : null,
+      envelopeId: manifest.envelopeId ?? null,
+    });
+    const bindingBytes = new TextEncoder().encode(bindingPayload);
+
+    try {
+      const spkiBytes = base64ToBytes(manifest.classical.ecdsaPublicKeySpkiB64);
+      const sigBytes = base64ToBytes(manifest.classical.ecdsaSignatureB64);
+      const spkiCopy = new Uint8Array(spkiBytes.byteLength);
+      spkiCopy.set(spkiBytes);
+      const sigCopy = new Uint8Array(sigBytes.byteLength);
+      sigCopy.set(sigBytes);
+      const key = await globalThis.crypto.subtle.importKey(
+        'spki',
+        spkiCopy.buffer,
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['verify']
+      );
+      ecdsaManifestValid = await globalThis.crypto.subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        key,
+        sigCopy.buffer,
+        bindingBytes
+      );
+      if (!ecdsaManifestValid) {
+        errors.push('Manifest ECDSA P-256 signature verification failed.');
+      }
+    } catch {
+      ecdsaManifestValid = false;
+      errors.push('Could not verify manifest ECDSA P-256 public key or signature.');
+    }
+
+    try {
+      const pqPub = base64ToBytes(manifest.postQuantum.publicKeyB64);
+      const pqSig = base64ToBytes(manifest.postQuantum.signatureB64);
+      mlDsaManifestValid = ml_dsa65.verify(pqPub, bindingBytes, pqSig);
+      if (!mlDsaManifestValid) {
+        errors.push('Post quantum ML-DSA-65 signature verification failed.');
+      }
+    } catch {
+      mlDsaManifestValid = false;
+      errors.push('Could not verify manifest ML-DSA-65 public key or signature.');
+    }
+  }
+
+  const padesIntegrityValid = byteRangeCoversWholeFile && padesDigestMatch && padesSignatureValid;
+  let overallStatus: PdfVerificationReport['overallStatus'] = 'invalid_tampered';
+  if (padesIntegrityValid && ecdsaManifestValid === true && mlDsaManifestValid === true) {
+    overallStatus = 'verified_dual';
+  } else if (padesIntegrityValid && !manifest) {
+    overallStatus = 'verified_pades_only';
+  } else {
+    overallStatus = 'invalid_tampered';
+  }
+
+  return {
+    fileSha256,
+    fileSizeBytes: pdfBytes.length,
+    hasPdfSignature: true,
+    byteRangeValid: byteRangeCoversWholeFile,
+    padesIntegrityValid,
+    padesSignerCn,
+    padesIssuerCn,
+    padesCertFingerprint,
+    padesSigningTime,
+    padesDigestMatch,
+    padesSignatureValid,
+    hasSealProofManifest: Boolean(manifest),
+    ecdsaManifestValid,
+    mlDsaManifestValid,
+    manifest,
+    errors,
+    overallStatus,
+  };
+}
