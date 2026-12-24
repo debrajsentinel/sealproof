@@ -9,6 +9,7 @@
     "build": "npm run build:client && npm run build:worker",
     "build:client": "vite build",
     "build:worker": "esbuild src/worker/index.ts --bundle --format=esm --platform=browser --target=es2022 --outfile=dist/worker.js --external:node:*",
+    "build:pages": "npm run build && cp dist/worker.js dist/client/_worker.js",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "lint": "eslint src --max-warnings 0",
     "test": "vitest run",

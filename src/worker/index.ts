@@ -434,10 +434,18 @@ app.post('/api/admin/envelopes/:id/revoke', async (c) => {
 // Unknown API routes return JSON 404
 app.all('/api/*', (c) => c.json({ error: 'API endpoint not found.' }, 404));
 
-// Static SPA fallback via Cloudflare Workers Static Assets
+// Static SPA fallback via Cloudflare Workers Static Assets / Pages Advanced Mode
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
-    return c.env.ASSETS.fetch(c.req.raw);
+    const res = await c.env.ASSETS.fetch(c.req.raw);
+    if (res.status === 404 && c.req.method === 'GET') {
+      const url = new URL(c.req.url);
+      const lastSeg = url.pathname.split('/').pop() ?? '';
+      if (!lastSeg.includes('.')) {
+        return c.env.ASSETS.fetch(new Request(new URL('/index.html', url), c.req.raw));
+      }
+    }
+    return res;
   }
   return c.text('SealProof API Worker running. Attach ASSETS binding for web UI.', 200);
 });
