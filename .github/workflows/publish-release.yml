@@ -1,0 +1,47 @@
+name: SealProof Publish Release (APK & IPA)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Publish APK & IPA to Release v1.0.0
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download verified APK & IPA artifacts from GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release_assets/apk release_assets/ipa
+          gh run download 51615617699 -n SealProof-Android-APK -D release_assets/apk
+          gh run download 51614551264 -n SealProof-iOS-IPA-Unsigned -D release_assets/ipa
+          ls -lh release_assets/apk release_assets/ipa
+
+      - name: Create or update public GitHub Release v1.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="release_assets/apk/SealProof-Android.apk"
+          IPA="release_assets/ipa/SealProof-iOS-Unsigned.ipa"
+          cat << 'EOF' > /tmp/release_notes.md
+          Direct downloads for **SealProof** (hybrid zero knowledge cryptographic PDF signing):
+
+          - **Android (`SealProof-Android.apk`)** — Debug-signed APK installable directly on Android 8+ (Kotlin + Jetpack Compose + Android Keystore + PDFBox + BouncyCastle CMS/PKCS#7 & Dilithium3/ML-DSA-65).
+          - **iOS (`SealProof-iOS-Unsigned.ipa`)** — Unsigned iOS 17+ IPA (Swift + SwiftUI + CryptoKit + Secure Enclave + PDFKit). Sideload via AltStore / Sideloadly / TrollStore or re-sign with your Apple Developer certificate.
+          - **Live Web App:** https://sealproof.pages.dev
+          EOF
+          sed -i 's/^          //' /tmp/release_notes.md
+          if gh release view v1.0.0 > /dev/null 2>&1; then
+            gh release upload v1.0.0 "$APK" "$IPA" --clobber
+          else
+            gh release create v1.0.0 "$APK" "$IPA" \
+              --title "SealProof v1.0.0 — Android APK & iOS IPA" \
+              --notes-file /tmp/release_notes.md
+          fi
