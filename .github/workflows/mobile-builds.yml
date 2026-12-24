@@ -28,8 +28,17 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Ensure Android SDK 35 is available
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          fi
+          echo "sdk.dir=$SDK" > local.properties
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -37,10 +46,12 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Assemble debug APK (installable on Android 8+)
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Prepare APK artifact
-        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SealProof-Android.apk
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SealProof-Android.apk
+          ls -lh app/build/outputs/apk/debug/SealProof-Android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -52,7 +63,8 @@ jobs:
 
   ios-ipa:
     name: Build iOS IPA (Unsigned)
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: mobile/ios
@@ -66,7 +78,7 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Archive unsigned iOS app bundle
+      - name: Build unsigned iOS app bundle
         run: |
           xcodebuild \
             -project SealProof.xcodeproj \
