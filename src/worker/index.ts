@@ -45,12 +45,22 @@ type Variables = {
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 
-// Apply fortress security headers on every response
+// Apply fortress security headers on every response (clone immutable ASSETS responses first)
 app.use('*', async (c, next) => {
   const store = c.env.DB ? new D1SealStore(c.env.DB) : new MemorySealStore();
   c.set('store', store);
   await next();
-  applySecurityHeaders(c.res.headers);
+  try {
+    applySecurityHeaders(c.res.headers);
+  } catch {
+    const mutableHeaders = new Headers(c.res.headers);
+    applySecurityHeaders(mutableHeaders);
+    c.res = new Response(c.res.body, {
+      status: c.res.status,
+      statusText: c.res.statusText,
+      headers: mutableHeaders,
+    });
+  }
 });
 
 function getClientIp(req: Request): string {
