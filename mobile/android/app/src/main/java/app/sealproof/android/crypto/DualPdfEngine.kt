@@ -311,8 +311,10 @@ object DualPdfEngine {
                 val certs = cms.certificates
                 val signerInfo = cms.signerInfos.signers.firstOrNull()
                 if (signerInfo != null) {
-                    val certMatches = certs.getMatches(signerInfo.sid)
-                    val holder = certMatches.firstOrNull() as? X509CertificateHolder
+                    val allCerts = certs.getMatches(null).filterIsInstance<X509CertificateHolder>()
+                    val holder = allCerts.firstOrNull { c ->
+                        c.serialNumber == signerInfo.sid.serialNumber && c.issuer == signerInfo.sid.issuer
+                    } ?: allCerts.firstOrNull()
                     if (holder != null) {
                         signerCn = Regex("CN=([^,]+)").find(holder.subject.toString())?.groupValues?.get(1)
                             ?: holder.subject.toString()
