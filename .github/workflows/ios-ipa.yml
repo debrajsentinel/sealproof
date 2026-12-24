@@ -1,0 +1,59 @@
+name: SealProof iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/ios-ipa.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-ipa:
+    name: Build iOS IPA (Unsigned)
+    runs-on: macos-15
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: mobile/ios
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app bundle
+        run: |
+          xcodebuild \
+            -project SealProof.xcodeproj \
+            -scheme SealProof \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Package Payload into unsigned .ipa
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/SealProof.app out/Payload/
+          cd out && zip -r -9 SealProof-iOS-Unsigned.ipa Payload
+          ls -lh SealProof-iOS-Unsigned.ipa
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SealProof-iOS-IPA-Unsigned
+          path: mobile/ios/out/SealProof-iOS-Unsigned.ipa
+          if-no-files-found: error
+          retention-days: 90
