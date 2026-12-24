@@ -119,3 +119,10 @@ The edge timestamp attestation secret (`TSA_SECRET`) is configured on Cloudflare
 - `/envelopes` — Multi party hash only signing envelopes
 - `/developers` — API reference & live tester
 - `/privacy-policy`, `/terms`, `/cookies`, `/.well-known/security.txt`, `/robots.txt`, `/sitemap.xml`
+
+## Native Mobile Apps (Monorepo)
+
+Alongside the live web app, native mobile source projects sharing the same `https://sealproof.pages.dev/api/v1/*` hash only backend are included in this repository:
+
+- **`mobile/android/`** — Kotlin + Jetpack Compose + Material 3 (`AndroidKeyStore` StrongBox/TEE ECDSA P-256, `PDFBox-Android` + `BouncyCastle` CMS/PKCS#7 & Dilithium3/ML-DSA-65, `ZXing` QR, EN/বাংলা toggle).
+- **`mobile/ios/`** — Swift 5.9 + SwiftUI iOS 17+ (`CryptoKit` + `Secure Enclave` P-256 + Face ID/Touch ID, `PDFKit` + `CoreImage` QR, `SecPKCS12Import`, pluggable `PostQuantumSigner` protocol, EN/বাংলা toggle).

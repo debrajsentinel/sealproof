@@ -1,0 +1,90 @@
+package app.sealproof.android.i18n
+
+enum class AppLocale(val code: String, val toggleLabel: String) {
+    EN("en", "বাং"),
+    BN("bn", "EN")
+}
+
+data class SealStrings(
+    val brand: String,
+    val tabHome: String,
+    val tabSign: String,
+    val tabVerify: String,
+    val tabEnvelopes: String,
+    val tabApi: String,
+    val heroEyebrow: String,
+    val heroTitle: String,
+    val heroSubtitle: String,
+    val signCta: String,
+    val verifyCta: String,
+    val pickPdf: String,
+    val signerNameLabel: String,
+    val signerOrgLabel: String,
+    val reasonLabel: String,
+    val anchorToggle: String,
+    val signNow: String,
+    val sharePdf: String,
+    val verifyPick: String,
+    val lookupPlaceholder: String,
+    val lookupBtn: String,
+    val createEnvelopeTitle: String,
+    val createEnvelopeBtn: String,
+    val zeroUploadNote: String,
+)
+
+val EnglishStrings = SealStrings(
+    brand = "SealProof",
+    tabHome = "Home",
+    tabSign = "Sign",
+    tabVerify = "Verify",
+    tabEnvelopes = "Parties",
+    tabApi = "API",
+    heroEyebrow = "Zero knowledge hybrid signing",
+    heroTitle = "Sign every PDF with dual cryptographic proof",
+    heroSubtitle = "Documents and private keys stay inside device memory. Combine classical PAdES PKCS#7 with post quantum ML-DSA-65, Android Keystore, and public transparency logs.",
+    signCta = "Sign a PDF locally",
+    verifyCta = "Verify document",
+    pickPdf = "Select PDF from device",
+    signerNameLabel = "Signer full name",
+    signerOrgLabel = "Organization (optional)",
+    reasonLabel = "Signing reason",
+    anchorToggle = "Anchor hash only receipt to public transparency log",
+    signNow = "Sign PDF with dual proofs",
+    sharePdf = "Share signed PDF",
+    verifyPick = "Select signed PDF to verify locally",
+    lookupPlaceholder = "sp_01ab23cd...",
+    lookupBtn = "Lookup",
+    createEnvelopeTitle = "Create hash only envelope",
+    createEnvelopeBtn = "Create envelope",
+    zeroUploadNote = "Zero upload privacy. Only 64 char SHA-256 hashes cross the network.",
+)
+
+val BanglaStrings = SealStrings(
+    brand = "SealProof",
+    tabHome = "হোম",
+    tabSign = "সাইন",
+    tabVerify = "যাচাই",
+    tabEnvelopes = "পার্টি",
+    tabApi = "এপিআই",
+    heroEyebrow = "জিরো নলেজ হাইব্রিড সাইনিং",
+    heroTitle = "প্রতিটি পিডিএফ সুরক্ষিত করুন দ্বৈত ক্রিপ্টোগ্রাফিক প্রমাণে",
+    heroSubtitle = "আপনার ফাইল ও প্রাইভেট কী ডিভাইসেই থাকে। PAdES PKCS#7 এর সাথে পোস্ট কোয়ান্টাম ML-DSA-65, Android Keystore এবং পাবলিক ট্রান্সপারেন্সি লগ একসাথে ব্যবহার করুন।",
+    signCta = "লোকালি পিডিএফ সাইন করুন",
+    verifyCta = "ডকুমেন্ট যাচাই করুন",
+    pickPdf = "ডিভাইস থেকে পিডিএফ নির্বাচন করুন",
+    signerNameLabel = "স্বাক্ষরকারীর পূর্ণ নাম",
+    signerOrgLabel = "প্রতিষ্ঠান (ঐচ্ছিক)",
+    reasonLabel = "স্বাক্ষরের কারণ",
+    anchorToggle = "পাবলিক ট্রান্সপারেন্সি লগে হ্যাশ যুক্ত করুন",
+    signNow = "দ্বৈত প্রমাণে পিডিএফ সাইন করুন",
+    sharePdf = "স্বাক্ষরিত পিডিএফ শেয়ার করুন",
+    verifyPick = "যাচাই করতে স্বাক্ষরিত পিডিএফ নিন",
+    lookupPlaceholder = "sp_01ab23cd...",
+    lookupBtn = "খুঁজুন",
+    createEnvelopeTitle = "হ্যাশ অনলি এনভেলপ তৈরি করুন",
+    createEnvelopeBtn = "এনভেলপ তৈরি করুন",
+    zeroUploadNote = "জিরো আপলোড নিরাপত্তা। কেবল ৬৪ অক্ষরের SHA-256 হ্যাশ পাঠানো হয়।",
+)
+
+fun stringsFor(locale: AppLocale): SealStrings =
+    if (locale == AppLocale.BN) BanglaStrings else EnglishStrings
