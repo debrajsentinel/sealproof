@@ -118,6 +118,7 @@ The edge timestamp attestation secret (`TSA_SECRET`) is configured on Cloudflare
 - `/verify` & `/verify/:logId` — Local PDF ByteRange/ML-DSA verifier & QR log lookup
 - `/envelopes` — Multi party hash only signing envelopes
 - `/developers` — API reference & live tester
+- `/esign` — CCA India Aadhaar eSign v2.1 XML bridge & device biometric passkey tester
 - `/privacy-policy`, `/terms`, `/cookies`, `/.well-known/security.txt`, `/robots.txt`, `/sitemap.xml`
 
 ## Native Mobile Apps (Monorepo)

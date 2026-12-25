@@ -9,7 +9,8 @@ import {
 } from '@phosphor-icons/react';
 import { api, type ChainIntegrity } from '../lib/api';
 import { verifyPdfDual, type PdfVerificationReport } from '../lib/crypto/pdfVerify';
-import { truncateMiddle } from '../lib/crypto/hex';
+import { generateAuditCertificatePdf } from '../lib/crypto/auditPdf';
+import { sha256Hex, truncateMiddle } from '../lib/crypto/hex';
 import type { TransparencyLogEntry } from '../shared/schemas';
 
 export function VerifyPage() {
@@ -24,6 +25,36 @@ export function VerifyPage() {
   const [isLookingUp, setIsLookingUp] = useState(false);
 
   const [recentLogs, setRecentLogs] = useState<TransparencyLogEntry[]>([]);
+  const [compareA, setCompareA] = useState<{ name: string; size: number; hash: string } | null>(null);
+  const [compareB, setCompareB] = useState<{ name: string; size: number; hash: string } | null>(null);
+
+  const hashCompareFile = async (file: File | undefined, slot: 'a' | 'b') => {
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const hash = await sha256Hex(bytes);
+    const info = { name: file.name, size: file.size, hash };
+    if (slot === 'a') setCompareA(info);
+    else setCompareB(info);
+  };
+
+  const downloadVerifiedAuditPdf = async () => {
+    if (!report?.manifest) return;
+    const bytes = await generateAuditCertificatePdf({
+      manifest: report.manifest,
+      signedPdfSha256: report.fileSha256,
+      verifyUrl: `${window.location.origin}/verify/${logEntry?.id ?? report.manifest.logId}`,
+      chainSeq: logEntry?.seq ?? null,
+      chainEntryHash: logEntry?.entryHash ?? null,
+    });
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const url = URL.createObjectURL(new Blob([copy.buffer], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${report.manifest.logId}.verified-audit.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   useEffect(() => {
     api
@@ -209,6 +240,12 @@ export function VerifyPage() {
                 </dl>
               )}
 
+              {report.manifest && (
+                <button type="button" onClick={downloadVerifiedAuditPdf} className="btn-secondary">
+                  Download Audit Certificate PDF
+                </button>
+              )}
+
               {report.errors.length > 0 && (
                 <ul className="border-t border-[#272727] pt-4 space-y-2">
                   {report.errors.map((err) => (
@@ -299,6 +336,43 @@ export function VerifyPage() {
               </ul>
             </div>
           )}
+
+          {/* Bit-for-bit PDF Compare / Tamper Diff Lab */}
+          <div className="surface-card p-6 space-y-4">
+            <h3 className="title-3 text-white">Compare two PDFs (Tamper Diff)</h3>
+            <p className="caption-2 text-[#8A8A8A]">
+              Check whether two copies are bit for bit identical without uploading either file.
+            </p>
+            <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="caption-4 text-[#B3B3B3]">Original copy (A)</span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => hashCompareFile(e.target.files?.[0], 'a')}
+                  className="block w-full caption-2 text-[#B3B3B3]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="caption-4 text-[#B3B3B3]">Received copy (B)</span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => hashCompareFile(e.target.files?.[0], 'b')}
+                  className="block w-full caption-2 text-[#B3B3B3]"
+                />
+              </label>
+            </div>
+            {compareA && compareB && (
+              <div className="bg-[#000000] border border-[#272727] rounded-xl p-3 space-y-1 caption-4">
+                <p className="title-4 text-white">
+                  {compareA.hash === compareB.hash ? 'Exact match (bit for bit identical)' : 'Modified (files do not match)'}
+                </p>
+                <p className="font-mono text-[#8A8A8A]">A: {truncateMiddle(compareA.hash, 12, 10)} ({compareA.size} B)</p>
+                <p className="font-mono text-[#8A8A8A]">B: {truncateMiddle(compareB.hash, 12, 10)} ({compareB.size} B)</p>
+              </div>
+            )}
+          </div>
         </aside>
       </div>
     </div>

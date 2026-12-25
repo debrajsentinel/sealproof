@@ -43,7 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import app.sealproof.android.crypto.BiometricAuthHelper
 import app.sealproof.android.crypto.CryptoUtils
+import androidx.fragment.app.FragmentActivity
 import app.sealproof.android.crypto.DualPdfEngine
 import app.sealproof.android.crypto.DualSignResult
 import app.sealproof.android.crypto.PdfVerificationResult
@@ -155,6 +157,7 @@ fun SignScreen(strings: SealStrings, modifier: Modifier = Modifier) {
     var signerOrg by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("Approved and executed") }
     var anchorToLog by remember { mutableStateOf(true) }
+    var requireBiometric by remember { mutableStateOf(true) }
     var isSigning by remember { mutableStateOf(false) }
     var statusError by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<DualSignResult?>(null) }
@@ -220,6 +223,10 @@ fun SignScreen(strings: SealStrings, modifier: Modifier = Modifier) {
                 singleLine = true
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = requireBiometric, onCheckedChange = { requireBiometric = it })
+                Text("Require Fingerprint / Face Unlock before signing", fontSize = 13.sp, color = SealColors.InkSecondary)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = anchorToLog, onCheckedChange = { anchorToLog = it })
                 Text(strings.anchorToggle, fontSize = 13.sp, color = SealColors.InkSecondary)
             }
@@ -232,49 +239,63 @@ fun SignScreen(strings: SealStrings, modifier: Modifier = Modifier) {
         Button(
             enabled = !isSigning && pdfBytes != null && signerName.isNotBlank(),
             onClick = {
-                scope.launch {
-                    isSigning = true
-                    statusError = null
-                    try {
-                        val tsa = if (anchorToLog) runCatching { api.requestTimestamp(docHash) }.getOrNull() else null
-                        val signed = withContext(Dispatchers.Default) {
-                            DualPdfEngine.signPdfDual(
-                                packageManager = context.packageManager,
-                                pdfBytes = pdfBytes!!,
-                                fileName = fileName,
-                                signerName = signerName.trim(),
-                                signerOrg = signerOrg.trim(),
-                                reason = reason.trim(),
-                                keySource = "ephemeral_dual",
-                                tsaReceipt = tsa
-                            )
-                        }
-                        if (anchorToLog) {
-                            runCatching {
-                                api.anchorLog(
-                                    LogAnchorRequest(
-                                        docHash = signed.signedPdfSha256,
-                                        fileNameLabel = fileName,
-                                        signerLabel = signerName.trim(),
-                                        signerOrg = signerOrg.trim(),
-                                        keySource = "ephemeral_dual",
-                                        classicalAlg = signed.classicalAlg,
-                                        classicalSigHash = signed.classicalSigHash,
-                                        classicalPubKeyFp = signed.classicalPubKeyFp,
-                                        pqAlg = signed.pqAlg,
-                                        pqSigHash = signed.pqSigHash,
-                                        pqPubKeyFp = signed.pqPubKeyFp,
-                                        preferredLogId = signed.logId
-                                    )
+                val performSign: () -> Unit = {
+                    scope.launch {
+                        isSigning = true
+                        statusError = null
+                        try {
+                            val tsa = if (anchorToLog) runCatching { api.requestTimestamp(docHash) }.getOrNull() else null
+                            val signed = withContext(Dispatchers.Default) {
+                                DualPdfEngine.signPdfDual(
+                                    packageManager = context.packageManager,
+                                    pdfBytes = pdfBytes!!,
+                                    fileName = fileName,
+                                    signerName = signerName.trim(),
+                                    signerOrg = signerOrg.trim(),
+                                    reason = reason.trim(),
+                                    keySource = if (requireBiometric) "webauthn_hybrid" else "ephemeral_dual",
+                                    tsaReceipt = tsa
                                 )
                             }
+                            if (anchorToLog) {
+                                runCatching {
+                                    api.anchorLog(
+                                        LogAnchorRequest(
+                                            docHash = signed.signedPdfSha256,
+                                            fileNameLabel = fileName,
+                                            signerLabel = signerName.trim(),
+                                            signerOrg = signerOrg.trim(),
+                                            keySource = if (requireBiometric) "webauthn_hybrid" else "ephemeral_dual",
+                                            classicalAlg = signed.classicalAlg,
+                                            classicalSigHash = signed.classicalSigHash,
+                                            classicalPubKeyFp = signed.classicalPubKeyFp,
+                                            pqAlg = signed.pqAlg,
+                                            pqSigHash = signed.pqSigHash,
+                                            pqPubKeyFp = signed.pqPubKeyFp,
+                                            webauthnBound = requireBiometric,
+                                            preferredLogId = signed.logId
+                                        )
+                                    )
+                                }
+                            }
+                            result = signed
+                        } catch (e: Exception) {
+                            statusError = e.message ?: "Signing failed."
+                        } finally {
+                            isSigning = false
                         }
-                        result = signed
-                    } catch (e: Exception) {
-                        statusError = e.message ?: "Signing failed."
-                    } finally {
-                        isSigning = false
                     }
+                }
+                val activity = context as? FragmentActivity
+                if (requireBiometric && activity != null && BiometricAuthHelper.canAuthenticate(activity)) {
+                    BiometricAuthHelper.authenticate(
+                        activity = activity,
+                        subtitle = "Hash: ${CryptoUtils.truncateMiddle(docHash, 10, 8)}",
+                        onSuccess = performSign,
+                        onError = { msg -> statusError = msg }
+                    )
+                } else {
+                    performSign()
                 }
             },
             colors = ButtonDefaults.buttonColors(

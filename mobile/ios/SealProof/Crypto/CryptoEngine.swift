@@ -115,10 +115,32 @@ enum CryptoEngine {
         return (identity, cert)
     }
 
-    /// Signs data using Secure Enclave P-256 (with Face ID / Touch ID when requested), falling back to ephemeral P-256 on Simulator.
+    /// Signs data using Secure Enclave P-256 (with explicit Face ID / Touch ID evaluation when requested).
     private static func signWithP256(payload: Data, requireBiometrics: Bool) throws -> (pubRaw: Data, sigDer: Data, usedEnclave: Bool) {
+        let context = LAContext()
+        if requireBiometrics {
+            var authError: NSError?
+            if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) {
+                let sem = DispatchSemaphore(value: 0)
+                var evalOk = false
+                var evalErr: Error?
+                context.evaluatePolicy(
+                    .deviceOwnerAuthenticationWithBiometrics,
+                    localizedReason: "Authenticate to bind your biometric identity to this PDF signature."
+                ) { success, err in
+                    evalOk = success
+                    evalErr = err
+                    sem.signal()
+                }
+                sem.wait()
+                if !evalOk {
+                    throw evalErr ?? NSError(domain: "SealProof.Biometric", code: -1, userInfo: [
+                        NSLocalizedDescriptionKey: "Biometric verification cancelled or failed."
+                    ])
+                }
+            }
+        }
         if SecureEnclave.isAvailable {
-            let context = LAContext()
             var accessFlags: SecAccessControlCreateFlags = [.privateKeyUsage]
             if requireBiometrics {
                 accessFlags.insert(.biometryCurrentSet)

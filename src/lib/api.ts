@@ -111,4 +111,49 @@ export const api = {
       signer: { id: string; slotOrder: number; name: string; role: string; status: string; signedAt: string | null };
     }>(res);
   },
+
+  async esignProviders() {
+    const res = await fetch('/api/v1/esign/providers');
+    return parseJsonOrThrow<{
+      mode: 'live_asp_configured' | 'spec_ready_sandbox';
+      specVersion: string;
+      privacyNote: string;
+      providers: Array<{
+        id: 'cdac' | 'protean_nsdl' | 'emudhra' | 'capricorn';
+        name: string;
+        role: string;
+        specVersion: string;
+        authModes: Array<'1' | '2' | '3'>;
+        endpointTemplate: string;
+      }>;
+    }>(res);
+  },
+
+  async createEsignRequest(payload: {
+    docHash: string;
+    docInfo: string;
+    espProvider: 'cdac' | 'protean_nsdl' | 'emudhra' | 'capricorn';
+    authMode: '1' | '2' | '3';
+    consentAccepted: true;
+  }) {
+    const res = await fetch('/api/v1/esign/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonOrThrow<{
+      txnId: string;
+      timestamp: string;
+      esp: { id: string; name: string; endpointTemplate: string };
+      xml: string;
+      xmlSha256: string;
+      mode: 'live_asp_configured' | 'spec_ready_sandbox';
+      notice: string;
+    }>(res);
+  },
+
+  async verifyChain() {
+    const res = await fetch('/api/v1/proof/verify-chain');
+    return parseJsonOrThrow<{ integrity: ChainIntegrity; verifiedAt: string }>(res);
+  },
 };

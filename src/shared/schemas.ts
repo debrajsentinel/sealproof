@@ -187,4 +187,17 @@ export interface AuditEvent {
   createdAt: string;
 }
 
+export const EsignRequestSchema = z
+  .object({
+    docHash: z.string().regex(SHA256_HEX_REGEX, 'Document hash must be a 64 character SHA-256 hex digest'),
+    docInfo: z.string().trim().min(2).max(120),
+    espProvider: z.enum(['cdac', 'protean_nsdl', 'emudhra', 'capricorn']),
+    authMode: z.enum(['1', '2', '3']), // 1=OTP, 2=Biometric Fingerprint, 3=Iris (CCA eSign v2.1)
+    responseUrl: z.string().url().max(300).optional(),
+    consentAccepted: z.literal(true, {
+      errorMap: () => ({ message: 'Explicit Aadhaar eSign consent is required.' }),
+    }),
+  })
+  .strict();
+
 export const GENESIS_PREV_HASH = '0'.repeat(64);

@@ -9,6 +9,9 @@ const endpoints = [
   { method: 'GET', path: '/api/v1/verify/:logId', desc: 'Public proof lookup linked from signed PDF QR stamps.' },
   { method: 'POST', path: '/api/v1/timestamp', desc: 'Request an edge attested RFC 3161 structured timestamp receipt for a SHA-256 digest.' },
   { method: 'POST', path: '/api/v1/envelopes', desc: 'Create a hash only multi party signing envelope and issue invite links.' },
+  { method: 'GET', path: '/api/v1/esign/providers', desc: 'List supported CCA India eSign 2.1 ESP profiles and gateway mode.' },
+  { method: 'POST', path: '/api/v1/esign/request', desc: 'Build a hash only CCA eSign 2.1 XML request (never accepts Aadhaar numbers).' },
+  { method: 'GET', path: '/api/v1/proof/verify-chain', desc: 'Recompute and audit the complete append only transparency hash chain.' },
 ];
 
 export function DevelopersPage() {

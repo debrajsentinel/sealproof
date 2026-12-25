@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
 import {
   CreateEnvelopeSchema,
+  EsignRequestSchema,
   LogAnchorRequestSchema,
   TimestampRequestSchema,
   type EnvelopeRecord,
   type TimestampReceipt,
 } from '../shared/schemas';
+import { ESP_PROVIDERS, buildCcaEsignV21Xml } from '../lib/crypto/aadhaarEsign';
 import { randomId, sha256Hex } from '../shared/utils';
 import {
   applySecurityHeaders,
@@ -22,6 +24,7 @@ export interface Env {
   APP_ORIGIN?: string;
   TSA_ISSUER?: string;
   TSA_SECRET?: string;
+  ESIGN_ASP_ID?: string;
 }
 
 type Variables = {
@@ -281,6 +284,52 @@ app.get('/api/v1/envelopes/:id', async (c) => {
     return c.json({ error: 'Envelope not found.' }, 404);
   }
   return c.json({ envelope: sanitizeEnvelopePublic(env) });
+});
+
+// CCA Aadhaar eSign v2.1 Bridge (hash-only, NEVER accepts Aadhaar numbers or PDF bytes)
+app.get('/api/v1/esign/providers', (c) => {
+  const liveConfigured = Boolean(c.env.ESIGN_ASP_ID?.trim());
+  return c.json({
+    mode: liveConfigured ? 'live_asp_configured' : 'spec_ready_sandbox',
+    specVersion: 'CCA eSign 2.1',
+    privacyNote: 'Aadhaar numbers, VIDs, and raw PDFs are strictly rejected by this API. Enter identity details only on a licensed ESP portal.',
+    providers: ESP_PROVIDERS,
+  });
+});
+
+app.post('/api/v1/esign/request', async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = checkRateLimit(`esign:${ip}`, 25, 60_000);
+  if (!rl.allowed) {
+    return c.json({ error: 'Rate limit exceeded. Retry shortly.' }, 429);
+  }
+  const raw = await c.req.json().catch(() => null);
+  const parsed = EsignRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: 'Invalid eSign request. Only SHA-256 document hash, ESP provider, auth mode, and consent are allowed.',
+        issues: parsed.error.issues,
+      },
+      400
+    );
+  }
+  const origin = c.env.APP_ORIGIN ?? new URL(c.req.url).origin;
+  const result = await buildCcaEsignV21Xml({
+    docHash: parsed.data.docHash,
+    docInfo: parsed.data.docInfo,
+    espProvider: parsed.data.espProvider,
+    authMode: parsed.data.authMode,
+    aspId: c.env.ESIGN_ASP_ID,
+    responseUrl: parsed.data.responseUrl ?? `${origin}/esign`,
+  });
+  return c.json(result);
+});
+
+// Full Merkle chain audit check
+app.get('/api/v1/proof/verify-chain', async (c) => {
+  const integrity = await c.get('store').verifyChain();
+  return c.json({ integrity, verifiedAt: new Date().toISOString() });
 });
 
 // Unknown API routes return JSON 404

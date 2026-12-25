@@ -24,6 +24,7 @@ export function Navbar() {
   const navLinks = [
     { to: '/sign', label: t.nav.sign },
     { to: '/verify', label: t.nav.verify },
+    { to: '/esign', label: locale === 'bn' ? 'আধার ও বায়োমেট্রিক' : 'eSign & Bio' },
     { to: '/envelopes', label: t.nav.envelopes },
     { to: '/developers', label: t.nav.developers },
   ];

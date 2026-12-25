@@ -33,6 +33,11 @@ export function Footer() {
               </Link>
             </li>
             <li>
+              <Link to="/esign" className="body-6 text-[#8A8A8A] hover:text-white transition-colors duration-300 ease-seal">
+                eSign &amp; Biometric
+              </Link>
+            </li>
+            <li>
               <Link to="/envelopes" className="body-6 text-[#8A8A8A] hover:text-white transition-colors duration-300 ease-seal">
                 {t.nav.envelopes}
               </Link>

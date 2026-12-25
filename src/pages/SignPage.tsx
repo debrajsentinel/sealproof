@@ -22,6 +22,8 @@ import {
   type StampPosition,
   type WebAuthnBinding,
 } from '../lib/crypto/pdfEngine';
+import { generateAuditCertificatePdf } from '../lib/crypto/auditPdf';
+import { PDFDocument } from 'pdf-lib';
 import type { EnvelopeRecord, TransparencyLogEntry } from '../shared/schemas';
 
 export function SignPage() {
@@ -33,8 +35,16 @@ export function SignPage() {
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [docHash, setDocHash] = useState<string>('');
 
-  const [signerName, setSignerName] = useState('');
-  const [signerOrg, setSignerOrg] = useState('');
+  const [signerName, setSignerName] = useState(() =>
+    typeof window !== 'undefined' ? window.localStorage.getItem('sealproof_signer_name') ?? '' : ''
+  );
+  const [signerOrg, setSignerOrg] = useState(() =>
+    typeof window !== 'undefined' ? window.localStorage.getItem('sealproof_signer_org') ?? '' : ''
+  );
+  const [pdfMeta, setPdfMeta] = useState<{ pageCount: number; widthPt: number; heightPt: number; hasExistingSig: boolean } | null>(null);
+  const [batchFiles, setBatchFiles] = useState<File[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchSummary, setBatchSummary] = useState<Array<{ name: string; logId: string; hash: string }>>([]);
   const [reason, setReason] = useState('Approved and executed');
   const [keySource, setKeySource] = useState<'ephemeral_dual' | 'pkcs12_upload' | 'webauthn_hybrid'>('ephemeral_dual');
   const [corner, setCorner] = useState<StampPosition['corner']>('bottom-right');
@@ -95,6 +105,20 @@ export function SignPage() {
     setPdfFile(file);
     setPdfBytes(buf);
     setDocHash(hash);
+    try {
+      const parsed = await PDFDocument.load(buf, { ignoreEncryption: true });
+      const first = parsed.getPage(0);
+      const { width, height } = first.getSize();
+      const rawText = new TextDecoder('latin1').decode(buf.subarray(0, Math.min(buf.length, 65536)));
+      setPdfMeta({
+        pageCount: parsed.getPageCount(),
+        widthPt: Math.round(width),
+        heightPt: Math.round(height),
+        hasExistingSig: rawText.includes('/ByteRange'),
+      });
+    } catch {
+      setPdfMeta(null);
+    }
   };
 
   const handleUnlockP12 = async () => {
@@ -149,6 +173,8 @@ export function SignPage() {
     }
 
     setIsSigning(true);
+    window.localStorage.setItem('sealproof_signer_name', signerName.trim());
+    window.localStorage.setItem('sealproof_signer_org', signerOrg.trim());
     try {
       let tsaReceipt = null;
       if (anchorToLog) {
@@ -224,6 +250,65 @@ export function SignPage() {
     URL.revokeObjectURL(url);
   };
 
+  const downloadAuditPdf = async () => {
+    if (!result) return;
+    const bytes = await generateAuditCertificatePdf({
+      manifest: result.manifest,
+      signedPdfSha256: result.signedPdfSha256,
+      verifyUrl: `${window.location.origin}/verify/${anchoredEntry?.id ?? result.logId}`,
+      chainSeq: anchoredEntry?.seq ?? null,
+      chainEntryHash: anchoredEntry?.entryHash ?? null,
+    });
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${result.logId}.audit-certificate.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleBatchSign = async () => {
+    if (batchFiles.length === 0 || !signerName.trim()) {
+      setError('Select PDFs for batch signing and enter your signer name above.');
+      return;
+    }
+    setBatchBusy(true);
+    setError('');
+    const out: Array<{ name: string; logId: string; hash: string }> = [];
+    try {
+      for (const file of batchFiles.slice(0, 10)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const signed = await signPdfDual({
+          pdfBytes: bytes,
+          fileName: file.name,
+          signerName: signerName.trim(),
+          signerOrg: signerOrg.trim(),
+          reason: reason.trim() || 'Batch signed with SealProof',
+          keySource: 'ephemeral_dual',
+          stamp: { pageIndex: 0, corner },
+          verifyBaseUrl: window.location.origin,
+        });
+        out.push({ name: file.name, logId: signed.logId, hash: signed.signedPdfSha256 });
+        const copy = new Uint8Array(signed.signedPdfBytes.byteLength);
+        copy.set(signed.signedPdfBytes);
+        const url = URL.createObjectURL(new Blob([copy.buffer], { type: 'application/pdf' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.name.replace(/\.pdf$/i, '') + '.sealproof.pdf';
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      setBatchSummary(out);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Batch signing failed.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const downloadProofJson = () => {
     if (!result) return;
     const blob = new Blob([JSON.stringify(result.manifest, null, 2)], { type: 'application/json' });
@@ -293,6 +378,12 @@ export function SignPage() {
                     <p className="caption-4 font-mono text-[#8A8A8A]">
                       {(pdfFile.size / 1024).toFixed(1)} KB · SHA-256: {truncateMiddle(docHash, 14, 12)}
                     </p>
+                    {pdfMeta && (
+                      <p className="caption-5 font-mono text-[#B3B3B3]">
+                        {pdfMeta.pageCount} page(s) · {pdfMeta.widthPt}x{pdfMeta.heightPt} pt
+                        {pdfMeta.hasExistingSig ? ' · Existing signature detected' : ''}
+                      </p>
+                    )}
                   </>
                 ) : (
                   <>
@@ -520,6 +611,9 @@ export function SignPage() {
                 <button type="button" onClick={downloadProofJson} className="btn-secondary">
                   Proof JSON
                 </button>
+                <button type="button" onClick={downloadAuditPdf} className="btn-secondary">
+                  Audit PDF
+                </button>
               </div>
 
               <div className="flex items-center gap-4 bg-[#000000] border border-[#272727] rounded-xl p-3">
@@ -573,6 +667,38 @@ export function SignPage() {
               )}
             </div>
           )}
+
+          {/* Local Batch Signing Tool */}
+          <div className="surface-card p-6 space-y-3">
+            <h2 className="title-3 text-white">Batch sign multiple PDFs (up to 10)</h2>
+            <p className="caption-2 text-[#8A8A8A]">
+              Sign a folder of invoices or offer letters locally using your signer name above.
+            </p>
+            <input
+              type="file"
+              accept="application/pdf,.pdf"
+              multiple
+              onChange={(e) => setBatchFiles(Array.from(e.target.files ?? []).slice(0, 10))}
+              className="block w-full caption-2 text-[#B3B3B3]"
+            />
+            <button
+              type="button"
+              onClick={handleBatchSign}
+              disabled={batchBusy || batchFiles.length === 0}
+              className="btn-secondary w-full"
+            >
+              {batchBusy ? 'Signing batch locally...' : `Sign ${batchFiles.length || ''} PDF(s) locally`}
+            </button>
+            {batchSummary.length > 0 && (
+              <ul className="space-y-1 caption-5 font-mono text-[#B3B3B3] border-t border-[#272727] pt-3">
+                {batchSummary.map((b) => (
+                  <li key={b.logId}>
+                    {b.name} → {b.logId}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </aside>
       </div>
     </div>

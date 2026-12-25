@@ -7,6 +7,7 @@ import { CookieBanner } from './components/CookieBanner';
 import { LandingPage } from './pages/LandingPage';
 import { SignPage } from './pages/SignPage';
 import { VerifyPage } from './pages/VerifyPage';
+import { EsignPage } from './pages/EsignPage';
 import { EnvelopesPage } from './pages/EnvelopesPage';
 import { DevelopersPage } from './pages/DevelopersPage';
 import { CookiesPage, NotFoundPage, PrivacyPolicyPage, TermsPage } from './pages/LegalPages';
@@ -42,6 +43,7 @@ export default function App() {
           <Route path="/sign" element={<SignPage />} />
           <Route path="/verify" element={<VerifyPage />} />
           <Route path="/verify/:logId" element={<VerifyPage />} />
+          <Route path="/esign" element={<EsignPage />} />
           <Route path="/envelopes" element={<EnvelopesPage />} />
           <Route path="/developers" element={<DevelopersPage />} />
           <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />

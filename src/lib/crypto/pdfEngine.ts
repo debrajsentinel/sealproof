@@ -205,8 +205,9 @@ export async function bindWebAuthnAssertion(docHashHex: string, signerName: stri
           { alg: -257, type: 'public-key' }, // RS256
         ],
         authenticatorSelection: {
-          residentKey: 'discouraged',
-          userVerification: 'preferred',
+          authenticatorAttachment: 'platform',
+          residentKey: 'preferred',
+          userVerification: 'required',
         },
         timeout: 45_000,
         attestation: 'none',

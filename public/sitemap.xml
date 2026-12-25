@@ -3,6 +3,7 @@
   <url><loc>https://sealproof.app/</loc><priority>1.0</priority></url>
   <url><loc>https://sealproof.app/sign</loc><priority>0.9</priority></url>
   <url><loc>https://sealproof.app/verify</loc><priority>0.9</priority></url>
+  <url><loc>https://sealproof.app/esign</loc><priority>0.9</priority></url>
   <url><loc>https://sealproof.app/envelopes</loc><priority>0.8</priority></url>
   <url><loc>https://sealproof.app/developers</loc><priority>0.8</priority></url>
   <url><loc>https://sealproof.app/privacy-policy</loc><priority>0.4</priority></url>
