@@ -36,6 +36,12 @@ export interface ParsedPkcs12Identity {
   validFrom: string;
   validTo: string;
   fingerprintHex: string;
+  isSelfSigned: boolean;
+  isExpired: boolean;
+  isNotYetValid: boolean;
+  hasDigitalSignatureUsage: boolean;
+  keyAlgorithm: 'RSA';
+  keySizeBits: number;
 }
 
 export interface WebAuthnBinding {
@@ -96,7 +102,7 @@ export function generateSelfSignedRsaIdentity(commonName: string, org: string): 
 
   const attrs = [
     { name: 'commonName', value: commonName || 'SealProof Signer' },
-    { name: 'organizationName', value: org || 'SealProof Zero Knowledge Identity' },
+    { name: 'organizationName', value: org || 'Self-Signed Local Identity' },
   ];
   cert.setSubject(attrs);
   cert.setIssuer(attrs);
@@ -110,26 +116,51 @@ export function generateSelfSignedRsaIdentity(commonName: string, org: string): 
   const derBytes = forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes();
   const fp = forge.md.sha256.create().update(derBytes).digest().toHex();
 
+  const rsaPub = cert.publicKey as forge.pki.rsa.PublicKey;
   return {
     certificatePem: forge.pki.certificateToPem(cert),
     certificate: cert,
     privateKey: keys.privateKey,
     subjectCn: commonName || 'SealProof Signer',
-    subjectOrg: org || 'SealProof Zero Knowledge Identity',
+    subjectOrg: org || 'Self-Signed Local Identity',
     issuerCn: commonName || 'SealProof Signer',
     validFrom: cert.validity.notBefore.toISOString(),
     validTo: cert.validity.notAfter.toISOString(),
     fingerprintHex: fp,
+    isSelfSigned: true,
+    isExpired: false,
+    isNotYetValid: false,
+    hasDigitalSignatureUsage: true,
+    keyAlgorithm: 'RSA',
+    keySizeBits: rsaPub.n.bitLength(),
   };
 }
 
+function isCertificateSelfSigned(cert: forge.pki.Certificate): boolean {
+  const subjectHash = JSON.stringify(cert.subject.attributes.map((a) => [a.name ?? a.type, String(a.value)]));
+  const issuerHash = JSON.stringify(cert.issuer.attributes.map((a) => [a.name ?? a.type, String(a.value)]));
+  return subjectHash === issuerHash;
+}
+
 export function parsePkcs12Buffer(bytes: Uint8Array, password: string): ParsedPkcs12Identity {
+  if (!bytes || bytes.length < 16) {
+    throw new Error('PKCS#12 archive is empty or truncated.');
+  }
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-  const asn1 = forge.asn1.fromDer(binary);
-  const p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, password);
+  let p12: forge.pkcs12.Pkcs12Pfx;
+  try {
+    const asn1 = forge.asn1.fromDer(binary);
+    p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, password);
+  } catch (err) {
+    throw new Error(
+      `Failed to decrypt PKCS#12 archive. Check password and file format (${
+        err instanceof Error ? err.message : 'invalid DER'
+      }).`
+    );
+  }
 
   const keyBags = p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[
     forge.pki.oids.pkcs8ShroudedKeyBag
@@ -140,29 +171,60 @@ export function parsePkcs12Buffer(bytes: Uint8Array, password: string): ParsedPk
     throw new Error('No private key found inside the certificate archive.');
   }
 
+  const privKey = keyBag.key as Partial<forge.pki.rsa.PrivateKey>;
+  if (!privKey.n || !privKey.d || !privKey.e) {
+    throw new Error(
+      'Unsupported private key algorithm in PKCS#12 archive. Only RSA signing keys are supported by the browser CMS engine.'
+    );
+  }
+
   const certBags = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag];
-  const certBag = certBags && certBags[0];
-  if (!certBag || !certBag.cert) {
+  const validCerts = (certBags ?? []).map((b) => b.cert).filter((c): c is forge.pki.Certificate => Boolean(c));
+  if (validCerts.length === 0) {
     throw new Error('No X.509 certificate found inside the archive.');
   }
 
-  const cert = certBag.cert;
+  // Match private key modulus/exponent against certificate public key (never blindly pick certBags[0]!)
+  const matchingCert = validCerts.find((c) => {
+    const pub = c.publicKey as Partial<forge.pki.rsa.PublicKey>;
+    return pub.n && pub.e && pub.n.equals(privKey.n!) && pub.e.equals(privKey.e!);
+  });
+  if (!matchingCert) {
+    throw new Error('Private key inside PKCS#12 archive does not match any included X.509 certificate.');
+  }
+
+  const cert = matchingCert;
   const cnAttr = cert.subject.getField('CN');
   const oAttr = cert.subject.getField('O');
   const issuerCnAttr = cert.issuer.getField('CN');
   const derBytes = forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes();
   const fp = forge.md.sha256.create().update(derBytes).digest().toHex();
 
+  const now = Date.now();
+  const isExpired = cert.validity.notAfter.getTime() < now;
+  const isNotYetValid = cert.validity.notBefore.getTime() > now;
+
+  const keyUsageExt = cert.getExtension('keyUsage') as { digitalSignature?: boolean; nonRepudiation?: boolean } | null;
+  const hasDigitalSignatureUsage =
+    !keyUsageExt || Boolean(keyUsageExt.digitalSignature || keyUsageExt.nonRepudiation);
+
+  const rsaPub = cert.publicKey as forge.pki.rsa.PublicKey;
   return {
     certificatePem: forge.pki.certificateToPem(cert),
     certificate: cert,
-    privateKey: keyBag.key as forge.pki.rsa.PrivateKey,
+    privateKey: privKey as forge.pki.rsa.PrivateKey,
     subjectCn: cnAttr?.value ? String(cnAttr.value) : 'Certificate Holder',
     subjectOrg: oAttr?.value ? String(oAttr.value) : '',
     issuerCn: issuerCnAttr?.value ? String(issuerCnAttr.value) : 'Unknown Issuer',
     validFrom: cert.validity.notBefore.toISOString(),
     validTo: cert.validity.notAfter.toISOString(),
     fingerprintHex: fp,
+    isSelfSigned: isCertificateSelfSigned(cert),
+    isExpired,
+    isNotYetValid,
+    hasDigitalSignatureUsage,
+    keyAlgorithm: 'RSA',
+    keySizeBits: rsaPub.n.bitLength(),
   };
 }
 
@@ -471,7 +533,20 @@ export async function signPdfDual(options: SignPdfOptions): Promise<SignPdfResul
     color: { dark: '#000000', light: '#FFFFFF' },
   });
 
-  const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  if (pkcs12?.isExpired) {
+    throw new Error('Selected PKCS#12 certificate has expired and cannot be used for signing.');
+  }
+  if (pkcs12?.isNotYetValid) {
+    throw new Error('Selected PKCS#12 certificate is not yet valid.');
+  }
+  if (pkcs12 && !pkcs12.hasDigitalSignatureUsage) {
+    throw new Error('Selected PKCS#12 certificate lacks digitalSignature / nonRepudiation keyUsage.');
+  }
+
+  const pdfDoc = await PDFDocument.load(pdfBytes);
+  if (pdfDoc.isEncrypted) {
+    throw new Error('Encrypted/password-protected PDFs must be decrypted before cryptographic signing.');
+  }
   pdfDoc.setTitle(pdfDoc.getTitle() ?? fileName);
   pdfDoc.setProducer('SealProof Hybrid Cryptographic Signer (PAdES + ML-DSA-65)');
   pdfDoc.setModificationDate(signingTime);
@@ -505,10 +580,10 @@ export async function signPdfDual(options: SignPdfOptions): Promise<SignPdfResul
     page.drawImage(qrImage, { x: x + 6, y: y + 6, width: 62, height: 62 });
 
     const textX = x + 76;
-    page.drawText('SEALPROOF VERIFIED', {
+    page.drawText('CRYPTOGRAPHICALLY SEALED', {
       x: textX,
       y: y + 57,
-      size: 7.5,
+      size: 7.0,
       font: fontBold,
       color: rgb(0.08, 0.08, 0.08),
     });
@@ -528,13 +603,16 @@ export async function signPdfDual(options: SignPdfOptions): Promise<SignPdfResul
         color: rgb(0.32, 0.32, 0.32),
       });
     }
-    page.drawText(`PAdES PKCS#7 + ML-DSA-65`, {
-      x: textX,
-      y: y + 22,
-      size: 6.5,
-      font: fontRegular,
-      color: rgb(0.2, 0.2, 0.2),
-    });
+    page.drawText(
+      rsaIdentity.isSelfSigned ? 'Self-signed integrity seal' : 'CA-issued PKCS#7 + ML-DSA-65',
+      {
+        x: textX,
+        y: y + 22,
+        size: 6.2,
+        font: fontRegular,
+        color: rgb(0.2, 0.2, 0.2),
+      }
+    );
     page.drawText(`SHA256: ${originalDocHash.slice(0, 18)}...`, {
       x: textX,
       y: y + 12,

@@ -51,8 +51,9 @@ export function generateReusablePkcs12Bundle(params: {
   cert.setSubject(attrs);
   cert.setIssuer(attrs);
   cert.setExtensions([
-    { name: 'basicConstraints', cA: true, pathLenConstraint: 0 },
-    { name: 'keyUsage', digitalSignature: true, nonRepudiation: true, keyCertSign: true },
+    // End-entity signing certificate (cA: false — NOT a certificate authority!)
+    { name: 'basicConstraints', cA: false },
+    { name: 'keyUsage', digitalSignature: true, nonRepudiation: true },
     { name: 'extKeyUsage', emailProtection: true, clientAuth: true },
   ]);
   cert.sign(keys.privateKey, forge.md.sha256.create());
