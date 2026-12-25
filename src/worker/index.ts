@@ -190,7 +190,10 @@ app.post('/api/v1/timestamp', async (c) => {
     return c.json({ error: 'Invalid timestamp request.', issues: parsed.error.issues }, 400);
   }
   const nonce = parsed.data.nonce ?? randomId('n', 8);
-  const secret = c.env?.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
+  const secret = c.env?.TSA_SECRET?.trim();
+  if (!secret || secret.length < 32) {
+    return c.json({ error: 'Timestamp service is not configured with a sufficiently strong TSA_SECRET.' }, 503);
+  }
   const receipt = await issueTimestamp(
     parsed.data.messageImprint,
     nonce,
@@ -253,7 +256,10 @@ app.post('/api/v1/logs', async (c) => {
       400
     );
   }
-  const secret = c.env?.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
+  const secret = c.env?.TSA_SECRET?.trim();
+  if (!secret || secret.length < 32) {
+    return c.json({ error: 'Timestamp service is not configured with a sufficiently strong TSA_SECRET.' }, 503);
+  }
   const tsa = await issueTimestamp(
     parsed.data.docHash,
     randomId('n', 8),
@@ -396,10 +402,10 @@ app.get('/api/v1/envelopes/:id', async (c) => {
 
 // CCA Aadhaar eSign v2.1 Bridge (Edge cached provider list!)
 app.get('/api/v1/esign/providers', (c) => {
-  const liveConfigured = Boolean(c.env?.ESIGN_ASP_ID?.trim());
   c.header('Cache-Control', 'public, max-age=300, s-maxage=600');
   return c.json({
-    mode: liveConfigured ? 'live_asp_configured' : 'spec_ready_sandbox',
+    // An ASP ID alone is not enough to establish a working live integration.
+    mode: 'spec_ready_sandbox',
     specVersion: 'CCA eSign 2.1',
     privacyNote: 'Aadhaar numbers, VIDs, and raw PDFs are strictly rejected by this API. Enter identity details only on a licensed ESP portal.',
     providers: ESP_PROVIDERS,
