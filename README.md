@@ -109,7 +109,7 @@ npm test
 npm run build
 ```
 
-The edge timestamp attestation secret (`TSA_SECRET`) is configured on Cloudflare Pages production secrets.
+The internal HMAC timestamp secret (`TSA_SECRET`, **minimum 32 characters**) is required on Cloudflare Pages production secrets; endpoints fail closed with HTTP `503` if missing or shorter than 32 characters.
 
 ## Pages & Compliance
 

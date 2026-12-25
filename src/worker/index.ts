@@ -28,12 +28,15 @@ import { generateChallengeBase64Url, verifyWebAuthnEnvelope } from './webauthn';
 export interface Env {
   ASSETS?: Fetcher;
   DB?: D1Database;
+  ENVIRONMENT?: string;
   APP_NAME?: string;
   APP_ORIGIN?: string;
   TSA_ISSUER?: string;
   TSA_SECRET?: string;
   ESIGN_ASP_ID?: string;
 }
+
+export const TSA_SECRET_MIN_LENGTH = 32;
 
 type Variables = {
   store: SealStore;
@@ -160,10 +163,10 @@ async function issueTimestamp(
 
 function resolveTsaSecretOrNull(env: Env | undefined): string | null {
   const configured = env?.TSA_SECRET?.trim();
-  if (configured && configured.length >= 16) return configured;
-  // Fail closed when D1 production database is attached and TSA_SECRET is absent
-  if (env?.DB) return null;
-  return 'sealproof-local-test-tsa-secret-only';
+  if (configured && configured.length >= TSA_SECRET_MIN_LENGTH) return configured;
+  // Fail closed whenever D1 is attached or ENVIRONMENT indicates production, or when a short TSA_SECRET is configured
+  if (configured || env?.DB || env?.ENVIRONMENT === 'production') return null;
+  return 'sealproof-local-test-tsa-secret-min-32-chars-only';
 }
 
 // Health check
@@ -173,8 +176,10 @@ app.get('/api/v1/health', async (c) => {
     ok: true,
     service: c.env?.APP_NAME ?? 'SealProof',
     persistence: c.env?.DB ? 'cloudflare_d1' : 'memory_ephemeral',
-    zeroKnowledge: true,
+    hashOnlyBackend: true,
+    documentProcessing: 'client_side_local',
     chainValid: chain.valid,
+    chainTruncated: chain.truncated,
     logEntries: chain.totalEntries,
     headHash: chain.headHash,
   });
@@ -451,14 +456,16 @@ app.get('/api/v1/envelopes/:id', async (c) => {
   return c.json({ envelope: sanitizeEnvelopePublic(env) });
 });
 
-// CCA Aadhaar eSign v2.1 Bridge (Edge cached provider list!)
+// CCA Aadhaar eSign v2.1 Bridge (Edge cached provider list — sandbox/preview only)
 app.get('/api/v1/esign/providers', (c) => {
-  const liveConfigured = Boolean(c.env?.ESIGN_ASP_ID?.trim());
+  const rawAsp = c.env?.ESIGN_ASP_ID?.trim() ?? '';
+  const hasAspId = Boolean(rawAsp && rawAsp !== 'YOUR-CCA-LICENSED-ASP-ID');
   c.header('Cache-Control', 'public, max-age=300, s-maxage=600');
   return c.json({
-    mode: liveConfigured ? 'live_asp_configured' : 'spec_ready_sandbox',
+    mode: hasAspId ? 'asp_id_supplied_unsigned_xml' : 'spec_ready_sandbox',
+    certifiedGatewayActive: false,
     specVersion: 'CCA eSign 2.1',
-    privacyNote: 'Aadhaar numbers, VIDs, and raw PDFs are strictly rejected by this API. Enter identity details only on a licensed ESP portal.',
+    privacyNote: 'Aadhaar numbers, VIDs, OTPs, biometrics, and raw PDFs are strictly rejected by this API. Enter identity details only on a licensed ESP portal.',
     providers: ESP_PROVIDERS,
   });
 });
