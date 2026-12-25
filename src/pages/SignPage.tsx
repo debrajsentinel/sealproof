@@ -206,6 +206,7 @@ export function SignPage() {
           const anchored = await api.anchorLog({
             preferredLogId: signed.logId,
             docHash: signed.signedPdfSha256,
+            originalDocHash: signed.originalDocHash,
             fileNameLabel: pdfFile.name,
             signerLabel: signerName.trim(),
             signerOrg: signerOrg.trim(),
@@ -487,9 +488,15 @@ export function SignPage() {
                 </div>
                 {p12Error && <p className="caption-2 text-white">{p12Error}</p>}
                 {parsedP12 && (
-                  <p className="caption-4 font-mono text-white">
-                    Unlocked: {parsedP12.subjectCn} · FP {truncateMiddle(parsedP12.fingerprintHex, 10, 8)}
-                  </p>
+                  <div className="caption-4 font-mono space-y-1">
+                    <p className="text-white">
+                      Unlocked: {parsedP12.subjectCn} ({parsedP12.keyAlgorithm}-{parsedP12.keySizeBits}) · FP {truncateMiddle(parsedP12.fingerprintHex, 10, 8)}
+                    </p>
+                    <p className="text-[#8A8A8A]">
+                      {parsedP12.isSelfSigned ? 'Self-signed certificate (identity not CA-attested)' : `Issuer: ${parsedP12.issuerCn}`}
+                      {parsedP12.isExpired ? ' · EXPIRED' : ` · Valid until ${parsedP12.validTo.slice(0, 10)}`}
+                    </p>
+                  </div>
                 )}
               </div>
             )}

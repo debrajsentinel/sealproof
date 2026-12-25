@@ -193,20 +193,27 @@ export function VerifyPage() {
           {report && (
             <div className="surface-card p-6 space-y-5">
               <div className="flex items-start gap-3">
-                {report.overallStatus === 'verified_dual' || report.overallStatus === 'verified_pades_only' ? (
+                {report.overallStatus === 'integrity_valid_self_signed' ||
+                report.overallStatus === 'verified_ca_trusted_dual' ||
+                report.overallStatus === 'verified_pades_only' ? (
                   <CheckCircle size={24} weight="regular" className="text-white shrink-0 mt-0.5" aria-hidden="true" />
-                ) : report.overallStatus === 'unsigned' ? (
+                ) : report.overallStatus === 'unsigned' || report.overallStatus === 'certificate_untrusted' ? (
                   <WarningCircle size={24} weight="regular" className="text-[#B3B3B3] shrink-0 mt-0.5" aria-hidden="true" />
                 ) : (
                   <ShieldWarning size={24} weight="regular" className="text-white shrink-0 mt-0.5" aria-hidden="true" />
                 )}
                 <div>
                   <h3 className="heading-6 text-white">
-                    {report.overallStatus === 'verified_dual' && 'Dual signature verified'}
-                    {report.overallStatus === 'verified_pades_only' && 'PAdES signature verified'}
+                    {report.overallStatus === 'verified_ca_trusted_dual' && 'Dual signature valid (CA trusted)'}
+                    {report.overallStatus === 'integrity_valid_self_signed' && 'Integrity valid (self-signed — identity unverified)'}
+                    {report.overallStatus === 'certificate_untrusted' && 'Integrity valid (certificate chain unverified offline)'}
+                    {report.overallStatus === 'verified_pades_only' && 'Detached CMS signature intact'}
+                    {report.overallStatus === 'expired' && 'Signing certificate expired'}
                     {report.overallStatus === 'unsigned' && 'No signature found'}
+                    {report.overallStatus === 'verification_incomplete' && 'Verification incomplete (encrypted or invalid PDF)'}
                     {report.overallStatus === 'invalid_tampered' && 'Verification failed or file modified'}
                   </h3>
+                  <p className="caption-5 text-[#8A8A8A] mt-1">{report.signatureProfile}</p>
                   <p className="caption-4 font-mono text-[#8A8A8A] break-all mt-1">
                     SHA-256: {report.fileSha256}
                   </p>
@@ -273,6 +280,16 @@ export function VerifyPage() {
                 <button type="button" onClick={downloadVerifiedAuditPdf} className="btn-secondary">
                   Download Audit Certificate PDF
                 </button>
+              )}
+
+              {report.warnings.length > 0 && (
+                <ul className="border-t border-[#272727] pt-4 space-y-1">
+                  {report.warnings.map((w) => (
+                    <li key={w} className="caption-4 text-[#B3B3B3]">
+                      Note: {w}
+                    </li>
+                  ))}
+                </ul>
               )}
 
               {report.errors.length > 0 && (

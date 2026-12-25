@@ -23,7 +23,7 @@ export function EsignPage() {
   const [authMode, setAuthMode] = useState<EsignAuthMode>('1');
   const [consent, setConsent] = useState(false);
 
-  const [mode, setMode] = useState<'live_asp_configured' | 'spec_ready_sandbox'>('spec_ready_sandbox');
+  const [mode, setMode] = useState<'asp_id_supplied_unsigned_xml' | 'spec_ready_sandbox'>('spec_ready_sandbox');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [xmlResult, setXmlResult] = useState<{
@@ -388,7 +388,7 @@ export function EsignPage() {
               <p className="title-4 text-white">
                 Aadhaar eSign mode:{' '}
                 <span className="font-mono">
-                  {mode === 'live_asp_configured' ? 'ASP configured' : 'Free spec ready'}
+                  {mode === 'asp_id_supplied_unsigned_xml' ? 'ASP ID set (unsigned XML)' : 'Free preview sandbox'}
                 </span>
               </p>
               <p className="caption-2 text-[#8A8A8A]">

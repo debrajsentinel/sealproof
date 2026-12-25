@@ -87,7 +87,7 @@ export const translations: Record<Locale, Translations> = {
       cta: 'Sign a PDF',
     },
     hero: {
-      eyebrow: 'Zero knowledge hybrid signing',
+      eyebrow: 'Local browser hybrid signing',
       titleLine1: 'Sign every PDF with',
       titleLine2: 'dual cryptographic proof',
       subtitle:
@@ -239,7 +239,7 @@ export const translations: Record<Locale, Translations> = {
       note: 'No credit card required. No file upload required. Local signing works offline once loaded.',
     },
     footer: {
-      tagline: 'Hybrid zero knowledge PDF signing built on open cryptographic standards.',
+      tagline: 'Hybrid local browser PDF signing built on open cryptographic standards.',
       product: 'Platform',
       legal: 'Legal and security',
       privacy: 'Privacy policy',

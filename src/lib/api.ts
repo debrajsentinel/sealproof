@@ -82,6 +82,7 @@ export const api = {
 
   async anchorLog(payload: {
     docHash: string;
+    originalDocHash?: string;
     fileNameLabel: string;
     signerLabel: string;
     signerOrg?: string;
@@ -164,7 +165,7 @@ export const api = {
   async esignProviders() {
     const res = await fetchWithTimeout('/api/v1/esign/providers');
     return parseJsonOrThrow<{
-      mode: 'live_asp_configured' | 'spec_ready_sandbox';
+      mode: 'asp_id_supplied_unsigned_xml' | 'spec_ready_sandbox';
       specVersion: string;
       privacyNote: string;
       providers: Array<{
@@ -196,7 +197,7 @@ export const api = {
       esp: { id: string; name: string; endpointTemplate: string };
       xml: string;
       xmlSha256: string;
-      mode: 'live_asp_configured' | 'spec_ready_sandbox';
+      mode: 'asp_id_supplied_unsigned_xml' | 'spec_ready_sandbox';
       notice: string;
     }>(res);
   },
@@ -204,5 +205,43 @@ export const api = {
   async verifyChain() {
     const res = await fetchWithTimeout('/api/v1/proof/verify-chain');
     return parseJsonOrThrow<{ integrity: ChainIntegrity; verifiedAt: string }>(res);
+  },
+
+  async webauthnChallenge(purpose: 'register' | 'authenticate', docHash: string) {
+    const res = await fetchWithTimeout('/api/v1/webauthn/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purpose, docHash }),
+    });
+    return parseJsonOrThrow<{
+      challenge: string;
+      rpId: string;
+      origin: string;
+      purpose: 'register' | 'authenticate';
+      docHash: string;
+      expiresAt: string;
+    }>(res);
+  },
+
+  async webauthnVerify(payload: {
+    challenge: string;
+    purpose: 'register' | 'authenticate';
+    clientDataJSON: string;
+    authenticatorData: string;
+    credentialId?: string;
+    requireUv?: boolean;
+  }) {
+    const res = await fetchWithTimeout('/api/v1/webauthn/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonOrThrow<{
+      verified: boolean;
+      docHash: string;
+      userPresent: boolean;
+      userVerified: boolean;
+      signCount: number;
+    }>(res);
   },
 };
