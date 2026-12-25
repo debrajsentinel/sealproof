@@ -5,6 +5,7 @@ export const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
 export const LogAnchorRequestSchema = z
   .object({
     docHash: z.string().regex(SHA256_HEX_REGEX, 'Document hash must be a 64 character SHA-256 hex digest'),
+    originalDocHash: z.string().regex(SHA256_HEX_REGEX).optional(),
     fileNameLabel: z.string().trim().min(1).max(160),
     signerLabel: z.string().trim().min(1).max(120),
     signerOrg: z.string().trim().max(120).optional().default(''),
@@ -47,23 +48,34 @@ export const CreateEnvelopeSchema = z
   })
   .strict();
 
-export const AdminLoginSchema = z
+export const WebAuthnChallengeRequestSchema = z
   .object({
-    email: z.string().trim().email().max(160),
-    password: z.string().min(8).max(200),
+    purpose: z.enum(['register', 'authenticate']),
+    docHash: z.string().regex(SHA256_HEX_REGEX, 'Document hash must be a 64 character SHA-256 hex digest'),
   })
   .strict();
 
-export const CreateApiKeySchema = z
+export const WebAuthnVerifyRequestSchema = z
   .object({
-    name: z.string().trim().min(2).max(80),
-    role: z.enum(['integrator', 'auditor']).default('integrator'),
+    challenge: z.string().min(16).max(128),
+    purpose: z.enum(['register', 'authenticate']),
+    clientDataJSON: z.string().min(16).max(4096),
+    authenticatorData: z.string().min(48).max(4096),
+    credentialId: z.string().min(8).max(512).optional(),
+    requireUv: z.boolean().default(true),
   })
   .strict();
 
-export const RevokeEnvelopeSchema = z
+export const EsignRequestSchema = z
   .object({
-    reason: z.string().trim().min(2).max(240).optional(),
+    docHash: z.string().regex(SHA256_HEX_REGEX, 'Document hash must be a 64 character SHA-256 hex digest'),
+    docInfo: z.string().trim().min(2).max(120),
+    espProvider: z.enum(['cdac', 'protean_nsdl', 'emudhra', 'capricorn']),
+    authMode: z.enum(['1', '2', '3']),
+    responseUrl: z.string().url().max(300).optional(),
+    consentAccepted: z.literal(true, {
+      errorMap: () => ({ message: 'Explicit Aadhaar eSign consent is required.' }),
+    }),
   })
   .strict();
 
@@ -119,7 +131,9 @@ export interface EnvelopeRecord {
 export interface TimestampReceipt {
   status: 'granted';
   issuer: string;
-  mode: 'edge_attested_rfc3161_structure';
+  /** Accurately distinguishes an internal HMAC receipt from an accredited RFC 3161 DER TSA token. */
+  mode: 'internal_hmac_receipt';
+  qualified: false;
   notice: string;
   serial: string;
   genTime: string;
@@ -166,38 +180,5 @@ export interface DualProofManifest {
   tsa: TimestampReceipt | null;
   envelopeId: string | null;
 }
-
-export interface ApiKeySummary {
-  id: string;
-  name: string;
-  keyPrefix: string;
-  role: 'integrator' | 'auditor';
-  status: 'active' | 'revoked';
-  lastUsedAt: string | null;
-  createdAt: string;
-}
-
-export interface AuditEvent {
-  id: string;
-  actor: string;
-  action: string;
-  target: string;
-  ipHash: string;
-  outcome: 'ok' | 'denied' | 'error';
-  createdAt: string;
-}
-
-export const EsignRequestSchema = z
-  .object({
-    docHash: z.string().regex(SHA256_HEX_REGEX, 'Document hash must be a 64 character SHA-256 hex digest'),
-    docInfo: z.string().trim().min(2).max(120),
-    espProvider: z.enum(['cdac', 'protean_nsdl', 'emudhra', 'capricorn']),
-    authMode: z.enum(['1', '2', '3']), // 1=OTP, 2=Biometric Fingerprint, 3=Iris (CCA eSign v2.1)
-    responseUrl: z.string().url().max(300).optional(),
-    consentAccepted: z.literal(true, {
-      errorMap: () => ({ message: 'Explicit Aadhaar eSign consent is required.' }),
-    }),
-  })
-  .strict();
 
 export const GENESIS_PREV_HASH = '0'.repeat(64);

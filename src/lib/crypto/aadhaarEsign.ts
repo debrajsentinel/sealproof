@@ -1,4 +1,4 @@
-import { sha256Hex } from '../../shared/utils';
+import { bytesToHex, sha256Hex } from '../../shared/utils';
 
 export type EspProviderId = 'cdac' | 'protean_nsdl' | 'emudhra' | 'capricorn';
 export type EsignAuthMode = '1' | '2' | '3';
@@ -16,7 +16,7 @@ export const ESP_PROVIDERS: EspProviderInfo[] = [
   {
     id: 'cdac',
     name: 'C-DAC eSign (e-Hastakshar)',
-    role: 'Government of India licensed ESP',
+    role: 'Licensed ESP profile (staging URL template)',
     specVersion: 'CCA eSign 2.1',
     authModes: ['1', '2', '3'],
     endpointTemplate: 'https://es-staging.cdac.in/esignlevel1/2.1/form/signdoc',
@@ -24,7 +24,7 @@ export const ESP_PROVIDERS: EspProviderInfo[] = [
   {
     id: 'protean_nsdl',
     name: 'Protean (formerly NSDL e-Gov)',
-    role: 'CCA licensed ESP',
+    role: 'Licensed ESP profile (reference template)',
     specVersion: 'CCA eSign 2.1',
     authModes: ['1', '2', '3'],
     endpointTemplate: 'https://esign.egov-nsdl.com/nsdl-esp/authenticate/esign-doc/',
@@ -32,7 +32,7 @@ export const ESP_PROVIDERS: EspProviderInfo[] = [
   {
     id: 'emudhra',
     name: 'eMudhra eSign Gateway',
-    role: 'CCA licensed ESP',
+    role: 'Licensed ESP profile (reference template)',
     specVersion: 'CCA eSign 2.1',
     authModes: ['1', '2', '3'],
     endpointTemplate: 'https://gateway.emsigner.com/eMsecure/V3_0/Index',
@@ -40,7 +40,7 @@ export const ESP_PROVIDERS: EspProviderInfo[] = [
   {
     id: 'capricorn',
     name: 'Capricorn Identity Services',
-    role: 'CCA licensed ESP',
+    role: 'Licensed ESP profile (reference template)',
     specVersion: 'CCA eSign 2.1',
     authModes: ['1', '2'],
     endpointTemplate: 'https://esign.certificate.digital/esign/2.1/signdoc',
@@ -62,13 +62,20 @@ export interface EsignXmlRequestResult {
   esp: EspProviderInfo;
   xml: string;
   xmlSha256: string;
-  mode: 'live_asp_configured' | 'spec_ready_sandbox';
+  /** Always accurately reflects that XMLDSig + licensed ASP gateway callback are not active without certification. */
+  mode: 'asp_id_supplied_unsigned_xml' | 'spec_ready_sandbox';
   notice: string;
 }
 
+function generateCsprngTxnSuffix(): string {
+  const buf = new Uint8Array(6);
+  crypto.getRandomValues(buf);
+  return bytesToHex(buf).toUpperCase();
+}
+
 /**
- * Builds a standards-aligned CCA India eSign v2.1 XML request envelope using ONLY the SHA-256 hash.
- * Never includes raw PDF bytes or Aadhaar numbers (the holder enters Aadhaar/VID strictly on the licensed ESP page).
+ * Builds a CCA India eSign v2.1 XML request preview using ONLY the SHA-256 document digest.
+ * Uses CSPRNG for transaction IDs and never accepts Aadhaar numbers, VIDs, OTPs, or biometrics.
  */
 export async function buildCcaEsignV21Xml(params: {
   docHash: string;
@@ -86,10 +93,11 @@ export async function buildCcaEsignV21Xml(params: {
     params.txnId ??
     `SP-ESIGN-${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}${String(
       now.getUTCDate()
-    ).padStart(2, '0')}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+    ).padStart(2, '0')}-${generateCsprngTxnSuffix()}`;
 
-  const aspId = params.aspId?.trim() || 'YOUR-CCA-LICENSED-ASP-ID';
-  const liveConfigured = Boolean(params.aspId && params.aspId.trim() !== 'YOUR-CCA-LICENSED-ASP-ID');
+  const rawAspId = params.aspId?.trim() ?? '';
+  const hasAspId = Boolean(rawAspId && rawAspId !== 'YOUR-CCA-LICENSED-ASP-ID');
+  const aspId = hasAspId ? rawAspId : 'YOUR-CCA-LICENSED-ASP-ID';
 
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -108,9 +116,9 @@ export async function buildCcaEsignV21Xml(params: {
     esp,
     xml,
     xmlSha256,
-    mode: liveConfigured ? 'live_asp_configured' : 'spec_ready_sandbox',
-    notice: liveConfigured
-      ? 'Sign this XML envelope with your ASP private key before posting to the licensed ESP gateway.'
-      : 'No licensed CCA ASP merchant credentials are configured on this public instance. This XML envelope is ready for ASP XMLDSig signing and submission without ever collecting or storing your Aadhaar number.',
+    mode: hasAspId ? 'asp_id_supplied_unsigned_xml' : 'spec_ready_sandbox',
+    notice: hasAspId
+      ? 'ASP ID is inserted, but this XML envelope is UNSIGNED. Sign with your CCA-registered ASP XMLDSig private key and validate the ESP callback before legal use.'
+      : 'Sandbox/preview mode only. No CCA ASP credentials, XMLDSig signing, or ESP callback verification are active. This output is NOT a legally valid Aadhaar eSign.',
   };
 }

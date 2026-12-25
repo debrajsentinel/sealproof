@@ -4,6 +4,8 @@ import {
   EsignRequestSchema,
   LogAnchorRequestSchema,
   TimestampRequestSchema,
+  WebAuthnChallengeRequestSchema,
+  WebAuthnVerifyRequestSchema,
   type EnvelopeRecord,
   type TimestampReceipt,
 } from '../shared/schemas';
@@ -21,6 +23,7 @@ import {
   resolveTraceparent,
 } from './security';
 import { D1SealStore, MemorySealStore, type SealStore } from './store';
+import { generateChallengeBase64Url, verifyWebAuthnEnvelope } from './webauthn';
 
 export interface Env {
   ASSETS?: Fetcher;
@@ -134,16 +137,17 @@ async function issueTimestamp(
 ): Promise<TimestampReceipt> {
   const genTime = new Date().toISOString();
   const serial = randomId('tsa', 6);
-  const canonical = `rfc3161.edge.v1|${serial}|${genTime}|SHA-256|${imprint}|${nonce}`;
+  const canonical = `sealproof.hmac-ts.v1|${serial}|${genTime}|SHA-256|${imprint}|${nonce}`;
   const tokenHash = await sha256Hex(canonical);
   const attestationSignatureHex = await hmacSha256Hex(tsaSecret, canonical);
 
   return {
     status: 'granted',
     issuer,
-    mode: 'edge_attested_rfc3161_structure',
+    mode: 'internal_hmac_receipt',
+    qualified: false,
     notice:
-      'Timestamp is cryptographically attested by the SealProof Edge TSA key in RFC 3161 field layout. Connect an accredited third party TSA URL for statutory legal compliance.',
+      'This is an internal HMAC-SHA256 timestamp receipt, NOT an accredited RFC 3161 DER TSA token or legally qualified timestamp.',
     serial,
     genTime,
     hashAlgorithm: 'SHA-256',
@@ -152,6 +156,14 @@ async function issueTimestamp(
     tokenHash,
     attestationSignatureHex,
   };
+}
+
+function resolveTsaSecretOrNull(env: Env | undefined): string | null {
+  const configured = env?.TSA_SECRET?.trim();
+  if (configured && configured.length >= 16) return configured;
+  // Fail closed when D1 production database is attached and TSA_SECRET is absent
+  if (env?.DB) return null;
+  return 'sealproof-local-test-tsa-secret-only';
 }
 
 // Health check
@@ -190,11 +202,14 @@ app.post('/api/v1/timestamp', async (c) => {
     return c.json({ error: 'Invalid timestamp request.', issues: parsed.error.issues }, 400);
   }
   const nonce = parsed.data.nonce ?? randomId('n', 8);
-  const secret = c.env?.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
+  const secret = resolveTsaSecretOrNull(c.env);
+  if (!secret) {
+    return c.json({ error: 'Timestamp service unavailable (TSA_SECRET not configured).' }, 503);
+  }
   const receipt = await issueTimestamp(
     parsed.data.messageImprint,
     nonce,
-    c.env?.TSA_ISSUER ?? 'SealProof Edge Timestamp Authority',
+    c.env?.TSA_ISSUER ?? 'SealProof Internal Timestamp Service',
     secret
   );
   return c.json(receipt);
@@ -253,13 +268,47 @@ app.post('/api/v1/logs', async (c) => {
       400
     );
   }
-  const secret = c.env?.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
+  const secret = resolveTsaSecretOrNull(c.env);
+  if (!secret) {
+    return c.json({ error: 'Timestamp service unavailable (TSA_SECRET not configured).' }, 503);
+  }
   const tsa = await issueTimestamp(
     parsed.data.docHash,
     randomId('n', 8),
-    c.env?.TSA_ISSUER ?? 'SealProof Edge Timestamp Authority',
+    c.env?.TSA_ISSUER ?? 'SealProof Internal Timestamp Service',
     secret
   );
+
+  // Enforce envelope authorization, expiry, document digest match, and sequential order BEFORE anchoring log
+  if (parsed.data.envelopeId) {
+    if (!parsed.data.inviteToken) {
+      return c.json({ error: 'inviteToken is required when anchoring to a multi-party envelope.' }, 400);
+    }
+    const checkEnv = await store.getEnvelopeById(parsed.data.envelopeId);
+    if (!checkEnv) return c.json({ error: 'Envelope not found.' }, 404);
+    if (checkEnv.status === 'revoked') return c.json({ error: 'Envelope has been revoked.' }, 409);
+    if (new Date(checkEnv.expiresAt).getTime() < Date.now()) {
+      return c.json({ error: 'Envelope has expired.' }, 409);
+    }
+    const slot = checkEnv.signers.find((s) => s.inviteToken === parsed.data.inviteToken);
+    if (!slot) return c.json({ error: 'Invalid signer invite token.' }, 403);
+    if (slot.status === 'signed') {
+      return c.json({ error: 'This invite token has already been used.' }, 409);
+    }
+    if (
+      !parsed.data.originalDocHash ||
+      parsed.data.originalDocHash.toLowerCase() !== checkEnv.docHash.toLowerCase()
+    ) {
+      return c.json({ error: 'Document originalDocHash does not match the envelope digest.' }, 400);
+    }
+    const blocking = checkEnv.signers.find((s) => s.slotOrder < slot.slotOrder && s.status !== 'signed');
+    if (blocking) {
+      return c.json(
+        { error: `Sequential order required. Waiting for slot ${blocking.slotOrder} (${blocking.name}).` },
+        409
+      );
+    }
+  }
 
   const entry = await store.anchorLog({
     preferredLogId: parsed.data.preferredLogId,
@@ -282,7 +331,15 @@ app.post('/api/v1/logs', async (c) => {
   });
 
   if (parsed.data.envelopeId && parsed.data.inviteToken) {
-    await store.markSignerSigned(parsed.data.envelopeId, parsed.data.inviteToken, entry.id);
+    const marked = await store.markSignerSigned(
+      parsed.data.envelopeId,
+      parsed.data.inviteToken,
+      entry.id,
+      parsed.data.originalDocHash
+    );
+    if (!marked.ok) {
+      return c.json({ error: marked.error ?? 'Failed to update envelope signer slot.' }, marked.statusCode);
+    }
   }
 
   const body = JSON.stringify({ entry, tsa });
@@ -439,6 +496,79 @@ app.post('/api/v1/esign/request', async (c) => {
 app.get('/api/v1/proof/verify-chain', async (c) => {
   const integrity = await c.get('store').verifyChain();
   return c.json({ integrity, verifiedAt: new Date().toISOString() });
+});
+
+// ---- Real WebAuthn Challenge-Response Endpoints (Single-Use, Expiring, Replay-Protected) ----
+app.post('/api/v1/webauthn/challenge', async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = checkRateLimit(`wa_chal:${ip}`, 30, 60_000);
+  if (!rl.allowed) return c.json({ error: 'Rate limit exceeded.' }, 429);
+
+  const raw = await c.req.json().catch(() => null);
+  const parsed = WebAuthnChallengeRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid WebAuthn challenge request.', issues: parsed.error.issues }, 400);
+  }
+
+  const reqUrl = new URL(c.req.url);
+  const origin = c.env?.APP_ORIGIN ?? reqUrl.origin;
+  const rpId = new URL(origin).hostname;
+  const challenge = generateChallengeBase64Url();
+  const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString(); // 5 minute single-use TTL
+
+  await c.get('store').storeChallenge({
+    challenge,
+    purpose: parsed.data.purpose,
+    docHash: parsed.data.docHash,
+    rpId,
+    origin,
+    expiresAt,
+  });
+
+  return c.json({ challenge, rpId, origin, purpose: parsed.data.purpose, docHash: parsed.data.docHash, expiresAt });
+});
+
+app.post('/api/v1/webauthn/verify', async (c) => {
+  const ip = getClientIp(c.req.raw);
+  const rl = checkRateLimit(`wa_ver:${ip}`, 30, 60_000);
+  if (!rl.allowed) return c.json({ error: 'Rate limit exceeded.' }, 429);
+
+  const raw = await c.req.json().catch(() => null);
+  const parsed = WebAuthnVerifyRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid WebAuthn verification payload.', issues: parsed.error.issues }, 400);
+  }
+
+  // Atomic single-use consume prevents replay and rejects expired challenges
+  const rec = await c.get('store').consumeChallenge(parsed.data.challenge, parsed.data.purpose);
+  if (!rec) {
+    return c.json({ error: 'WebAuthn challenge is invalid, expired, or already used (replay rejected).' }, 409);
+  }
+
+  const res = await verifyWebAuthnEnvelope({
+    expectedType: parsed.data.purpose === 'register' ? 'webauthn.create' : 'webauthn.get',
+    expectedChallenge: rec.challenge,
+    expectedOrigin: rec.origin,
+    expectedRpId: rec.rpId,
+    clientDataJSONB64u: parsed.data.clientDataJSON,
+    authenticatorDataB64u: parsed.data.authenticatorData,
+    requireUv: parsed.data.requireUv,
+  });
+
+  if (!res.ok) {
+    return c.json({ verified: false, error: res.error }, 400);
+  }
+
+  return c.json({
+    verified: true,
+    docHash: rec.docHash,
+    purpose: rec.purpose,
+    rpId: rec.rpId,
+    userPresent: res.userPresent,
+    userVerified: res.userVerified,
+    signCount: res.signCount,
+    verifiedAt: new Date().toISOString(),
+  });
 });
 
 // Unknown API routes return JSON 404

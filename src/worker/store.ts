@@ -51,30 +51,65 @@ export interface CachedIdempotencyRecord {
   responseJson: string;
 }
 
+export interface ChainIntegrityResult {
+  valid: boolean;
+  totalEntries: number;
+  checkedEntries: number;
+  truncated: boolean;
+  headHash: string;
+  brokenAtSeq: number | null;
+}
+
+export interface MarkSignerResult {
+  ok: boolean;
+  statusCode: 200 | 400 | 403 | 404 | 409;
+  error?: string;
+  envelope?: EnvelopeRecord;
+}
+
+export interface WebAuthnChallengeRecord {
+  challenge: string;
+  purpose: 'register' | 'authenticate';
+  docHash: string;
+  rpId: string;
+  origin: string;
+  expiresAt: string;
+  usedAt: string | null;
+}
+
 export interface SealStore {
   listLogs(limit: number): Promise<TransparencyLogEntry[]>;
   listLogsPage(opts: ListLogsOptions): Promise<ListLogsPage>;
   getLogById(id: string): Promise<TransparencyLogEntry | null>;
   anchorLog(input: AnchorInput): Promise<TransparencyLogEntry>;
-  verifyChain(): Promise<{ valid: boolean; totalEntries: number; headHash: string; brokenAtSeq: number | null }>;
+  verifyChain(): Promise<ChainIntegrityResult>;
   createEnvelope(input: CreateEnvelopeInput): Promise<EnvelopeRecord>;
   listEnvelopes(limit: number): Promise<EnvelopeRecord[]>;
   getEnvelopeById(id: string): Promise<EnvelopeRecord | null>;
   getEnvelopeByInviteToken(token: string): Promise<{ envelope: EnvelopeRecord; signer: EnvelopeSigner } | null>;
-  markSignerSigned(envelopeId: string, inviteToken: string, logId: string): Promise<EnvelopeRecord | null>;
+  markSignerSigned(
+    envelopeId: string,
+    inviteToken: string,
+    logId: string,
+    submittedOriginalDocHash?: string
+  ): Promise<MarkSignerResult>;
   getIdempotency(key: string, endpoint: string): Promise<CachedIdempotencyRecord | null>;
   saveIdempotency(key: string, endpoint: string, statusCode: number, responseJson: string): Promise<void>;
+  storeChallenge(record: Omit<WebAuthnChallengeRecord, 'usedAt'>): Promise<void>;
+  consumeChallenge(challenge: string, purpose: 'register' | 'authenticate'): Promise<WebAuthnChallengeRecord | null>;
 }
 
 // Memory store (local dev / tests / zero-config fallback)
 const memoryLogs: TransparencyLogEntry[] = [];
 const memoryEnvelopes = new Map<string, EnvelopeRecord>();
 const memoryIdempotency = new Map<string, CachedIdempotencyRecord>();
+const memoryChallenges = new Map<string, WebAuthnChallengeRecord>();
 
 export function __resetMemoryStoreForTests(): void {
   memoryLogs.length = 0;
   memoryEnvelopes.clear();
   memoryIdempotency.clear();
+  memoryChallenges.clear();
 }
 
 export class MemorySealStore implements SealStore {
@@ -153,11 +188,18 @@ export class MemorySealStore implements SealStore {
     return entry;
   }
 
-  async verifyChain() {
+  async verifyChain(): Promise<ChainIntegrityResult> {
     let expectedPrev = GENESIS_PREV_HASH;
     for (const entry of memoryLogs) {
       if (entry.prevHash !== expectedPrev) {
-        return { valid: false, totalEntries: memoryLogs.length, headHash: expectedPrev, brokenAtSeq: entry.seq };
+        return {
+          valid: false,
+          totalEntries: memoryLogs.length,
+          checkedEntries: entry.seq,
+          truncated: false,
+          headHash: expectedPrev,
+          brokenAtSeq: entry.seq,
+        };
       }
       const recomputed = await computeMerkleEntryHash({
         prevHash: entry.prevHash,
@@ -168,11 +210,25 @@ export class MemorySealStore implements SealStore {
         signerLabel: entry.signerLabel,
       });
       if (recomputed !== entry.entryHash) {
-        return { valid: false, totalEntries: memoryLogs.length, headHash: expectedPrev, brokenAtSeq: entry.seq };
+        return {
+          valid: false,
+          totalEntries: memoryLogs.length,
+          checkedEntries: entry.seq,
+          truncated: false,
+          headHash: expectedPrev,
+          brokenAtSeq: entry.seq,
+        };
       }
       expectedPrev = entry.entryHash;
     }
-    return { valid: true, totalEntries: memoryLogs.length, headHash: expectedPrev, brokenAtSeq: null };
+    return {
+      valid: true,
+      totalEntries: memoryLogs.length,
+      checkedEntries: memoryLogs.length,
+      truncated: false,
+      headHash: expectedPrev,
+      brokenAtSeq: null,
+    };
   }
 
   async createEnvelope(input: CreateEnvelopeInput): Promise<EnvelopeRecord> {
@@ -224,18 +280,46 @@ export class MemorySealStore implements SealStore {
     return null;
   }
 
-  async markSignerSigned(envelopeId: string, inviteToken: string, logId: string) {
+  async markSignerSigned(
+    envelopeId: string,
+    inviteToken: string,
+    logId: string,
+    submittedOriginalDocHash?: string
+  ): Promise<MarkSignerResult> {
     const env = memoryEnvelopes.get(envelopeId);
-    if (!env || env.status === 'revoked') return null;
+    if (!env) return { ok: false, statusCode: 404, error: 'Envelope not found.' };
+    if (env.status === 'revoked') return { ok: false, statusCode: 409, error: 'Envelope has been revoked.' };
+    if (new Date(env.expiresAt).getTime() < Date.now()) {
+      return { ok: false, statusCode: 409, error: 'Envelope has expired.' };
+    }
     const signer = env.signers.find((s) => s.inviteToken === inviteToken);
-    if (!signer || signer.status === 'signed') return null;
+    if (!signer) return { ok: false, statusCode: 403, error: 'Invalid signer invite token.' };
+    if (signer.status === 'signed') {
+      return { ok: false, statusCode: 409, error: 'This invite token has already been used to sign.' };
+    }
+    if (!submittedOriginalDocHash || submittedOriginalDocHash.toLowerCase() !== env.docHash.toLowerCase()) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Submitted originalDocHash does not match the envelope document hash.',
+      };
+    }
+    const earlierPending = env.signers.find((s) => s.slotOrder < signer.slotOrder && s.status !== 'signed');
+    if (earlierPending) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: `Sequential signing order enforced. Waiting for slot ${earlierPending.slotOrder} (${earlierPending.name}).`,
+      };
+    }
+
     signer.status = 'signed';
     signer.logId = logId;
     signer.signedAt = new Date().toISOString();
     const allSigned = env.signers.every((s) => s.status === 'signed');
     env.status = allSigned ? 'completed' : 'partially_signed';
     env.updatedAt = new Date().toISOString();
-    return env;
+    return { ok: true, statusCode: 200, envelope: env };
   }
 
   async getIdempotency(key: string, endpoint: string): Promise<CachedIdempotencyRecord | null> {
@@ -245,6 +329,23 @@ export class MemorySealStore implements SealStore {
   async saveIdempotency(key: string, endpoint: string, statusCode: number, responseJson: string): Promise<void> {
     if (memoryIdempotency.size > 1000) memoryIdempotency.clear();
     memoryIdempotency.set(`${endpoint}:${key}`, { statusCode, responseJson });
+  }
+
+  async storeChallenge(record: Omit<WebAuthnChallengeRecord, 'usedAt'>): Promise<void> {
+    memoryChallenges.set(record.challenge, { ...record, usedAt: null });
+  }
+
+  async consumeChallenge(
+    challenge: string,
+    purpose: 'register' | 'authenticate'
+  ): Promise<WebAuthnChallengeRecord | null> {
+    const rec = memoryChallenges.get(challenge);
+    if (!rec) return null;
+    if (rec.purpose !== purpose) return null;
+    if (rec.usedAt !== null) return null;
+    if (new Date(rec.expiresAt).getTime() <= Date.now()) return null;
+    rec.usedAt = new Date().toISOString();
+    return rec;
   }
 }
 
@@ -451,15 +552,30 @@ export class D1SealStore implements SealStore {
     };
   }
 
-  async verifyChain() {
+  async verifyChain(): Promise<ChainIntegrityResult> {
+    const countRow = await this.db
+      .prepare('SELECT COUNT(*) as cnt FROM transparency_logs')
+      .first<{ cnt: number }>();
+    const totalEntries = Number(countRow?.cnt ?? 0);
+    const limit = 1000;
     const res = await this.db
-      .prepare('SELECT * FROM transparency_logs ORDER BY seq ASC LIMIT 1000')
+      .prepare('SELECT * FROM transparency_logs ORDER BY seq ASC LIMIT ?')
+      .bind(limit)
       .all<LogRow>();
     const rows = (res.results ?? []).map(mapLogRow);
+    const truncated = totalEntries > rows.length;
     let expectedPrev = GENESIS_PREV_HASH;
-    for (const entry of rows) {
+    for (let i = 0; i < rows.length; i++) {
+      const entry = rows[i];
       if (entry.prevHash !== expectedPrev) {
-        return { valid: false, totalEntries: rows.length, headHash: expectedPrev, brokenAtSeq: entry.seq };
+        return {
+          valid: false,
+          totalEntries,
+          checkedEntries: i + 1,
+          truncated,
+          headHash: expectedPrev,
+          brokenAtSeq: entry.seq,
+        };
       }
       const recomputed = await computeMerkleEntryHash({
         prevHash: entry.prevHash,
@@ -470,11 +586,25 @@ export class D1SealStore implements SealStore {
         signerLabel: entry.signerLabel,
       });
       if (recomputed !== entry.entryHash) {
-        return { valid: false, totalEntries: rows.length, headHash: expectedPrev, brokenAtSeq: entry.seq };
+        return {
+          valid: false,
+          totalEntries,
+          checkedEntries: i + 1,
+          truncated,
+          headHash: expectedPrev,
+          brokenAtSeq: entry.seq,
+        };
       }
       expectedPrev = entry.entryHash;
     }
-    return { valid: true, totalEntries: rows.length, headHash: expectedPrev, brokenAtSeq: null };
+    return {
+      valid: !truncated,
+      totalEntries,
+      checkedEntries: rows.length,
+      truncated,
+      headHash: expectedPrev,
+      brokenAtSeq: null,
+    };
   }
 
   private async loadSigners(envelopeId: string): Promise<EnvelopeSigner[]> {
@@ -622,16 +752,49 @@ export class D1SealStore implements SealStore {
     return { envelope, signer };
   }
 
-  async markSignerSigned(envelopeId: string, inviteToken: string, logId: string) {
+  async markSignerSigned(
+    envelopeId: string,
+    inviteToken: string,
+    logId: string,
+    submittedOriginalDocHash?: string
+  ): Promise<MarkSignerResult> {
     const env = await this.getEnvelopeById(envelopeId);
-    if (!env || env.status === 'revoked') return null;
+    if (!env) return { ok: false, statusCode: 404, error: 'Envelope not found.' };
+    if (env.status === 'revoked') return { ok: false, statusCode: 409, error: 'Envelope has been revoked.' };
+    if (new Date(env.expiresAt).getTime() < Date.now()) {
+      return { ok: false, statusCode: 409, error: 'Envelope has expired.' };
+    }
     const signer = env.signers.find((s) => s.inviteToken === inviteToken);
-    if (!signer || signer.status === 'signed') return null;
+    if (!signer) return { ok: false, statusCode: 403, error: 'Invalid signer invite token.' };
+    if (signer.status === 'signed') {
+      return { ok: false, statusCode: 409, error: 'This invite token has already been used to sign.' };
+    }
+    if (!submittedOriginalDocHash || submittedOriginalDocHash.toLowerCase() !== env.docHash.toLowerCase()) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Submitted originalDocHash does not match the envelope document hash.',
+      };
+    }
+    const earlierPending = env.signers.find((s) => s.slotOrder < signer.slotOrder && s.status !== 'signed');
+    if (earlierPending) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: `Sequential signing order enforced. Waiting for slot ${earlierPending.slotOrder} (${earlierPending.name}).`,
+      };
+    }
+
     const now = new Date().toISOString();
-    await this.db
-      .prepare('UPDATE envelope_signers SET status = ?, log_id = ?, signed_at = ? WHERE id = ?')
-      .bind('signed', logId, now, signer.id)
+    // Atomic conditional update prevents concurrent double-signing race conditions
+    const upd = await this.db
+      .prepare('UPDATE envelope_signers SET status = ?, log_id = ?, signed_at = ? WHERE id = ? AND status = ?')
+      .bind('signed', logId, now, signer.id, 'waiting')
       .run();
+    if (!upd.meta?.changes) {
+      return { ok: false, statusCode: 409, error: 'Signer slot was already signed concurrently.' };
+    }
+
     const updatedSigners = await this.loadSigners(envelopeId);
     const allSigned = updatedSigners.every((s) => s.status === 'signed');
     const nextStatus: EnvelopeRecord['status'] = allSigned ? 'completed' : 'partially_signed';
@@ -639,7 +802,7 @@ export class D1SealStore implements SealStore {
       .prepare('UPDATE envelopes SET status = ?, updated_at = ? WHERE id = ?')
       .bind(nextStatus, now, envelopeId)
       .run();
-    return { ...env, status: nextStatus, updatedAt: now, signers: updatedSigners };
+    return { ok: true, statusCode: 200, envelope: { ...env, status: nextStatus, updatedAt: now, signers: updatedSigners } };
   }
 
   async getIdempotency(key: string, endpoint: string): Promise<CachedIdempotencyRecord | null> {
@@ -663,7 +826,62 @@ export class D1SealStore implements SealStore {
         .bind(key, endpoint, responseJson, statusCode, new Date().toISOString())
         .run();
     } catch {
-      // Fail open if migration table not applied yet in an older environment
+      // Table may be pending migration in older dev DBs
     }
+  }
+
+  async storeChallenge(record: Omit<WebAuthnChallengeRecord, 'usedAt'>): Promise<void> {
+    await this.db
+      .prepare(
+        'INSERT INTO webauthn_challenges (challenge, purpose, doc_hash, rp_id, origin, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .bind(
+        record.challenge,
+        record.purpose,
+        record.docHash,
+        record.rpId,
+        record.origin,
+        record.expiresAt,
+        new Date().toISOString()
+      )
+      .run();
+  }
+
+  async consumeChallenge(
+    challenge: string,
+    purpose: 'register' | 'authenticate'
+  ): Promise<WebAuthnChallengeRecord | null> {
+    const now = new Date().toISOString();
+    const row = await this.db
+      .prepare(
+        'SELECT challenge, purpose, doc_hash, rp_id, origin, expires_at, used_at FROM webauthn_challenges WHERE challenge = ? AND purpose = ?'
+      )
+      .bind(challenge, purpose)
+      .first<{
+        challenge: string;
+        purpose: 'register' | 'authenticate';
+        doc_hash: string;
+        rp_id: string;
+        origin: string;
+        expires_at: string;
+        used_at: string | null;
+      }>();
+    if (!row || row.used_at || row.expires_at <= now) return null;
+
+    const upd = await this.db
+      .prepare('UPDATE webauthn_challenges SET used_at = ? WHERE challenge = ? AND used_at IS NULL')
+      .bind(now, challenge)
+      .run();
+    if (!upd.meta?.changes) return null;
+
+    return {
+      challenge: row.challenge,
+      purpose: row.purpose,
+      docHash: row.doc_hash,
+      rpId: row.rp_id,
+      origin: row.origin,
+      expiresAt: row.expires_at,
+      usedAt: now,
+    };
   }
 }
