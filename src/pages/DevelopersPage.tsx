@@ -7,7 +7,7 @@ const endpoints = [
   { method: 'GET', path: '/api/v1/logs?limit=25', desc: 'Paginated append only transparency log entries with chain head hash.' },
   { method: 'POST', path: '/api/v1/logs', desc: 'Anchor a hash only dual signature event (strictly rejects PDF bytes).' },
   { method: 'GET', path: '/api/v1/verify/:logId', desc: 'Public proof lookup linked from signed PDF QR stamps.' },
-  { method: 'POST', path: '/api/v1/timestamp', desc: 'Request an edge attested RFC 3161 structured timestamp receipt for a SHA-256 digest.' },
+  { method: 'POST', path: '/api/v1/timestamp', desc: 'Request an internal HMAC-SHA256 timestamp receipt (not an accredited RFC 3161 DER TSA token).' },
   { method: 'POST', path: '/api/v1/envelopes', desc: 'Create a hash only multi party signing envelope and issue invite links.' },
   { method: 'GET', path: '/api/v1/esign/providers', desc: 'List supported CCA India eSign 2.1 ESP profiles and gateway mode.' },
   { method: 'POST', path: '/api/v1/esign/request', desc: 'Build a hash only CCA eSign 2.1 XML request (never accepts Aadhaar numbers).' },

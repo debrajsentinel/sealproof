@@ -190,7 +190,7 @@ export const translations: Record<Locale, Translations> = {
         {
           title: 'Transparency ledger',
           detail: 'Hash only append chain with signed timestamp metadata for public QR code lookup.',
-          spec: 'SHA-256 Chain / RFC 3161 Layout',
+          spec: 'SHA-256 Chain / Internal HMAC Receipt',
         },
       ],
     },
@@ -211,8 +211,8 @@ export const translations: Record<Locale, Translations> = {
           a: 'Classical signatures keep compatibility with existing verification tools, while ML-DSA-65 protects long lived contracts against future quantum attacks targeting RSA or elliptic curves.',
         },
         {
-          q: 'What does the RFC 3161 edge timestamp receipt guarantee?',
-          a: 'Our built in endpoint returns an edge attested timestamp proof structured around RFC 3161 fields so you can verify ordering inside the transparency log. Regulated industries requiring statutory qualified timestamps should pair it with an accredited third party TSA.',
+          q: 'What does the internal timestamp receipt guarantee?',
+          a: 'Our built in endpoint returns an internal HMAC-SHA256 receipt (mode: internal_hmac_receipt, qualified: false) to record ordering inside the transparency log. It is not an accredited RFC 3161 DER TSA token or legally qualified timestamp.',
         },
         {
           q: 'Can multiple parties sign the same document hash?',
@@ -370,7 +370,7 @@ export const translations: Record<Locale, Translations> = {
         {
           title: 'ট্রান্সপারেন্সি লেজার',
           detail: 'পাবলিক QR কোড যাচাইয়ের জন্য টাইমস্ট্যাম্পসহ হ্যাশ অনলি অ্যাপেন্ড চেইন।',
-          spec: 'SHA-256 Chain / RFC 3161 Layout',
+          spec: 'SHA-256 Chain / Internal HMAC Receipt',
         },
       ],
     },
@@ -391,8 +391,8 @@ export const translations: Record<Locale, Translations> = {
           a: 'ক্লাসিক্যাল সিগনেচার বর্তমান রিডারদের সাথে সামঞ্জস্য রাখে এবং ML-DSA-65 ভবিষ্যতের কোয়ান্টাম হামলা থেকে দীর্ঘমেয়াদী চুক্তিপত্রকে সুরক্ষা দেয়।',
         },
         {
-          q: 'RFC 3161 এজ টাইমস্ট্যাম্প কী নিশ্চিত করে?',
-          a: 'এটি RFC 3161 ফরম্যাটের ফিল্ড অনুযায়ী এজ অ্যাটেস্টেড টাইমস্ট্যাম্প প্রমাণ দেয়। আইনি বাধ্যতামূলক কোয়ালিফায়েড টাইমস্ট্যাম্পের জন্য অনুমোদিত থার্ড পার্টি TSA ব্যবহার করতে পারেন।',
+          q: 'ইন্টারনাল টাইমস্ট্যাম্প রসিদ কী নিশ্চিত করে?',
+          a: 'এটি একটি ইন্টারনাল HMAC-SHA256 রসিদ (mode: internal_hmac_receipt, qualified: false) যা ট্রান্সপারেন্সি লগে ক্রম সংরক্ষণ করে। এটি স্বীকৃত RFC 3161 DER TSA টোকেন বা আইনি কোয়ালিফায়েড টাইমস্ট্যাম্প নয়।',
         },
         {
           q: 'একাধিক ব্যক্তি কি একই ডকুমেন্ট হ্যাশে সাইন করতে পারেন?',
