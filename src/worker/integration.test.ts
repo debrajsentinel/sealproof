@@ -10,6 +10,7 @@ describe('SealProof API integration tests', () => {
   const validHash = 'a'.repeat(64);
   const sigHashA = 'b'.repeat(64);
   const sigHashB = 'c'.repeat(64);
+  const testEnv = { TSA_SECRET: 'test-only-secret-with-at-least-32-characters' };
 
   it('serves /api/v1/health with W3C traceparent, request ID, and security headers', async () => {
     const res = await app.request('/api/v1/health');
@@ -42,7 +43,7 @@ describe('SealProof API integration tests', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'idem-test-0001' },
       body: JSON.stringify(payload),
-    });
+    }, testEnv);
     expect(r1.status).toBe(201);
     const j1 = (await r1.json()) as { entry: { id: string; seq: number } };
 
@@ -50,7 +51,7 @@ describe('SealProof API integration tests', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'idem-test-0001' },
       body: JSON.stringify(payload),
-    });
+    }, testEnv);
     expect(r2.status).toBe(201);
     expect(r2.headers.get('x-idempotent-replay')).toBe('true');
     const j2 = (await r2.json()) as { entry: { id: string; seq: number } };
@@ -76,7 +77,7 @@ describe('SealProof API integration tests', () => {
           pqPubKeyFp: '99aa:bbcc:ddee:ff00',
           webauthnBound: false,
         }),
-      });
+      }, testEnv);
     }
 
     const p1 = await app.request('/api/v1/logs?limit=2');
@@ -101,7 +102,7 @@ describe('SealProof API integration tests', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pdfBytes: 'raw-secret-bytes' }),
-    });
+    }, testEnv);
     expect(badLog.status).toBe(400);
 
     const badEsign = await app.request('/api/v1/esign/request', {
@@ -117,6 +118,33 @@ describe('SealProof API integration tests', () => {
       }),
     });
     expect(badEsign.status).toBe(400);
+  });
+
+  it('fails closed when no TSA secret is configured', async () => {
+    const res = await app.request('/api/v1/timestamp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageImprint: validHash }),
+    });
+    expect(res.status).toBe(503);
+  });
+
+  it('does not report a live eSign integration from an ASP ID alone', async () => {
+    const res = await app.request('/api/v1/esign/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        docHash: validHash,
+        docInfo: 'Preview contract',
+        espProvider: 'cdac',
+        authMode: '1',
+        consentAccepted: true,
+      }),
+    }, { ESIGN_ASP_ID: 'ASP-DEMO-1234' });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { mode: string; notice: string };
+    expect(json.mode).toBe('spec_ready_sandbox');
+    expect(json.notice).toContain('has not been signed with an ASP key');
   });
 
   it('reports real p50/p95/p99 latency metrics on GET /api/v1/metrics', async () => {

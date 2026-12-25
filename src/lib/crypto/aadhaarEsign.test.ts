@@ -24,7 +24,7 @@ describe('CCA Aadhaar eSign v2.1 XML generator', () => {
     expect(res.xmlSha256).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('switches to live_asp_configured mode when an ASP ID is supplied', async () => {
+  it('keeps XML in preview mode even when an ASP ID is supplied without a gateway integration', async () => {
     const docHash = await sha256Hex('doc');
     const res = await buildCcaEsignV21Xml({
       docHash,
@@ -34,7 +34,8 @@ describe('CCA Aadhaar eSign v2.1 XML generator', () => {
       aspId: 'ASP-DEMO-9999',
       responseUrl: 'https://sealproof.pages.dev/esign',
     });
-    expect(res.mode).toBe('live_asp_configured');
+    expect(res.mode).toBe('spec_ready_sandbox');
+    expect(res.notice).toContain('has not been signed with an ASP key');
     expect(res.xml).toContain('aspId="ASP-DEMO-9999"');
   });
 });
