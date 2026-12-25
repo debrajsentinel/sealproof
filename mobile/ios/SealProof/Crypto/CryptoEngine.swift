@@ -115,26 +115,18 @@ enum CryptoEngine {
         return (identity, cert)
     }
 
-    /// Signs data using Secure Enclave P-256 (with explicit Face ID / Touch ID evaluation when requested).
-    private static func signWithP256(payload: Data, requireBiometrics: Bool) throws -> (pubRaw: Data, sigDer: Data, usedEnclave: Bool) {
+    /// Async biometric-guarded Secure Enclave P-256 signing (never blocks the calling thread with DispatchSemaphore).
+    private static func signWithP256(payload: Data, requireBiometrics: Bool) async throws -> (pubRaw: Data, sigDer: Data, usedEnclave: Bool) {
         let context = LAContext()
         if requireBiometrics {
             var authError: NSError?
             if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) {
-                let sem = DispatchSemaphore(value: 0)
-                var evalOk = false
-                var evalErr: Error?
-                context.evaluatePolicy(
+                let evalOk = try await context.evaluatePolicy(
                     .deviceOwnerAuthenticationWithBiometrics,
                     localizedReason: "Authenticate to bind your biometric identity to this PDF signature."
-                ) { success, err in
-                    evalOk = success
-                    evalErr = err
-                    sem.signal()
-                }
-                sem.wait()
+                )
                 if !evalOk {
-                    throw evalErr ?? NSError(domain: "SealProof.Biometric", code: -1, userInfo: [
+                    throw NSError(domain: "SealProof.Biometric", code: -1, userInfo: [
                         NSLocalizedDescriptionKey: "Biometric verification cancelled or failed."
                     ])
                 }
@@ -177,7 +169,7 @@ enum CryptoEngine {
         verifyBaseURL: String = "https://sealproof.pages.dev",
         tsaReceipt: TimestampReceipt? = nil,
         pqSigner: PostQuantumSigner = UnavailablePostQuantumFallback()
-    ) throws -> SignResult {
+    ) async throws -> SignResult {
         guard let doc = PDFDocument(data: pdfData), let page = doc.page(at: 0) else {
             throw NSError(domain: "SealProof.PDF", code: -1, userInfo: [
                 NSLocalizedDescriptionKey: "Selected file is not a valid PDF document."
@@ -190,7 +182,7 @@ enum CryptoEngine {
         let bindingString = "\(logId)|\(originalDocHash)|\(signerName)|\(nowIso)"
         let bindingData = Data(bindingString.utf8)
 
-        let p256 = try signWithP256(payload: bindingData, requireBiometrics: requireBiometrics)
+        let p256 = try await signWithP256(payload: bindingData, requireBiometrics: requireBiometrics)
         let pqOut = pqSigner.sign(message: bindingData)
 
         let pubFpHex = sha256Hex(p256.pubRaw)
@@ -386,7 +378,7 @@ final class SealStampAnnotation: PDFAnnotation {
             .font: UIFont.monospacedSystemFont(ofSize: 6.2, weight: .regular),
             .foregroundColor: UIColor.darkGray
         ]
-        "SEALPROOF VERIFIED".draw(at: CGPoint(x: tx, y: bounds.minY + 8), withAttributes: bold)
+        "SEALED (VERIFY FIRST)".draw(at: CGPoint(x: tx, y: bounds.minY + 8), withAttributes: bold)
         String(signerName.prefix(24)).draw(at: CGPoint(x: tx, y: bounds.minY + 20), withAttributes: bold)
         "SHA256: \(docHashShort)...".draw(at: CGPoint(x: tx, y: bounds.minY + 34), withAttributes: small)
         "P-256 + ML-DSA-65".draw(at: CGPoint(x: tx, y: bounds.minY + 45), withAttributes: small)

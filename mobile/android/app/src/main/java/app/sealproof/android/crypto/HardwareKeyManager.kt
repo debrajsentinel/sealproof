@@ -21,6 +21,7 @@ object HardwareKeyManager {
         val publicKeySpkiB64: String,
         val publicKeyFp: String,
         val signatureB64: String,
+        val insideSecureHardware: Boolean,
         val algorithm: String = "AndroidKeyStore-ECDSA-P256-SHA256",
     )
 
@@ -58,11 +59,26 @@ object HardwareKeyManager {
             update(payload)
         }.sign()
 
+        // Confirm runtime hardware-backed status rather than assuming StrongBox/TEE
+        val insideHw = runCatching {
+            val factory = java.security.KeyFactory.getInstance(privateKey.algorithm, ANDROID_KEYSTORE)
+            val info = factory.getKeySpec(privateKey, android.security.keystore.KeyInfo::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                info.securityLevel == android.security.keystore.KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
+                    info.securityLevel == android.security.keystore.KeyProperties.SECURITY_LEVEL_STRONGBOX
+            } else {
+                @Suppress("DEPRECATION")
+                info.isInsideSecureHardware
+            }
+        }.getOrDefault(false)
+
         val spkiBytes = publicKey.encoded
         return HardwareAssertion(
             publicKeySpkiB64 = CryptoUtils.toBase64(spkiBytes),
             publicKeyFp = CryptoUtils.sha256Hex(spkiBytes),
             signatureB64 = CryptoUtils.toBase64(sig),
+            insideSecureHardware = insideHw,
+            algorithm = if (insideHw) "AndroidKeyStore-HW-ECDSA-P256" else "AndroidKeyStore-SW-ECDSA-P256",
         )
     }
 }

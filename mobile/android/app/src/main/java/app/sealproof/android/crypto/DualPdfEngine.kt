@@ -211,13 +211,13 @@ object DualPdfEngine {
             cs.setNonStrokingColor(0f, 0f, 0f)
             cs.setFont(PDType1Font.HELVETICA_BOLD, 7.5f)
             cs.newLineAtOffset(x + 74f, y + 54f)
-            cs.showText("SEALPROOF VERIFIED")
+            cs.showText("CRYPTOGRAPHICALLY SEALED")
             cs.setFont(PDType1Font.HELVETICA_BOLD, 8.5f)
             cs.newLineAtOffset(0f, -12f)
             cs.showText(signerName.take(28))
             cs.setFont(PDType1Font.HELVETICA, 6.5f)
             cs.newLineAtOffset(0f, -11f)
-            cs.showText("PAdES PKCS#7 + ML-DSA-65")
+            cs.showText("Self-signed integrity seal")
             cs.newLineAtOffset(0f, -10f)
             cs.showText("SHA256: ${originalDocHash.take(18)}...")
             cs.newLineAtOffset(0f, -10f)
@@ -285,9 +285,34 @@ object DualPdfEngine {
         var padesValid = false
         var signerCn: String? = null
         var certFp: String? = null
+        var hasManifest = false
+        var pqValid: Boolean? = null
 
         try {
             PDDocument.load(ByteArrayInputStream(pdfBytes)).use { doc ->
+                // Check & verify embedded SealProof manifest (Dilithium3 / ML-DSA-65)
+                runCatching {
+                    val efMap = doc.documentCatalog.names?.embeddedFiles?.names
+                    val spec = efMap?.get(MANIFEST_NAME)
+                    val stream = spec?.embeddedFile?.createInputStream()
+                    if (stream != null) {
+                        val rawJson = stream.use { it.readBytes().toString(Charsets.UTF_8) }
+                        val parsed = json.decodeFromString<DualProofManifest>(rawJson)
+                        hasManifest = true
+                        val binding = "${parsed.logId}|${parsed.originalDocHash}|${parsed.signerLabel}|${parsed.signedAt}|${parsed.padesCertFingerprint}"
+                            .toByteArray(Charsets.UTF_8)
+                        val pubSpec = java.security.spec.X509EncodedKeySpec(CryptoUtils.fromBase64(parsed.pqPubKeyB64))
+                        val kf = java.security.KeyFactory.getInstance("Dilithium", BouncyCastlePQCProvider.PROVIDER_NAME)
+                        val pqPub = kf.generatePublic(pubSpec)
+                        pqValid = Signature.getInstance("Dilithium", BouncyCastlePQCProvider.PROVIDER_NAME).run {
+                            initVerify(pqPub)
+                            update(binding)
+                            verify(CryptoUtils.fromBase64(parsed.pqSigB64))
+                        }
+                        if (pqValid == false) errors.add("Post quantum manifest signature verification failed.")
+                    }
+                }
+
                 val sigs = doc.signatureDictionaries
                 if (sigs.isEmpty()) {
                     errors.add("No embedded PDF signature dictionary found.")
@@ -331,15 +356,21 @@ object DualPdfEngine {
             errors.add("Verification error: ${e.message ?: "unknown"}")
         }
 
+        val overall = when {
+            !padesValid -> "invalid_tampered"
+            hasManifest && pqValid != true -> "invalid_tampered"
+            hasManifest && pqValid == true -> "integrity_valid_dual_self_signed"
+            else -> "verified_pades"
+        }
         return PdfVerificationResult(
             fileSha256 = fileHash,
             hasPdfSignature = hasSig,
             padesValid = padesValid,
             padesSignerCn = signerCn,
             padesCertFingerprint = certFp,
-            hasManifest = false,
-            pqValid = null,
-            overallStatus = if (padesValid) "verified_pades" else "invalid_tampered",
+            hasManifest = hasManifest,
+            pqValid = pqValid,
+            overallStatus = overall,
             errors = errors,
         )
     }

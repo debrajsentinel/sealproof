@@ -207,7 +207,7 @@ struct SignView: View {
         defer { isSigning = false }
         do {
             let tsa = anchorToLog ? try? await SealProofAPI.shared.requestTimestamp(docHash: docHash) : nil
-            let signed = try CryptoEngine.signPDF(
+            let signed = try await CryptoEngine.signPDF(
                 pdfData: data,
                 fileName: fileName,
                 signerName: signerName.trimmingCharacters(in: .whitespaces),
