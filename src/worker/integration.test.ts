@@ -10,6 +10,7 @@ describe('SealProof API integration tests', () => {
   const validHash = 'a'.repeat(64);
   const sigHashA = 'b'.repeat(64);
   const sigHashB = 'c'.repeat(64);
+  const testEnv = { TSA_SECRET: 'test-only-secret-with-at-least-32-characters' };
 
   it('serves /api/v1/health with W3C traceparent, request ID, and security headers', async () => {
     const res = await app.request('/api/v1/health');
@@ -42,7 +43,7 @@ describe('SealProof API integration tests', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'idem-test-0001' },
       body: JSON.stringify(payload),
-    });
+    }, testEnv);
     expect(r1.status).toBe(201);
     const j1 = (await r1.json()) as { entry: { id: string; seq: number } };
 
@@ -50,7 +51,7 @@ describe('SealProof API integration tests', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'idem-test-0001' },
       body: JSON.stringify(payload),
-    });
+    }, testEnv);
     expect(r2.status).toBe(201);
     expect(r2.headers.get('x-idempotent-replay')).toBe('true');
     const j2 = (await r2.json()) as { entry: { id: string; seq: number } };
@@ -101,7 +102,7 @@ describe('SealProof API integration tests', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pdfBytes: 'raw-secret-bytes' }),
-    });
+    }, testEnv);
     expect(badLog.status).toBe(400);
 
     const badEsign = await app.request('/api/v1/esign/request', {
