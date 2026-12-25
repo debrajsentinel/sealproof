@@ -38,19 +38,21 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#000000] text-white">
       <Navbar />
       <main id="main-content" className="flex-1">
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/sign" element={<SignPage />} />
-          <Route path="/verify" element={<VerifyPage />} />
-          <Route path="/verify/:logId" element={<VerifyPage />} />
-          <Route path="/esign" element={<EsignPage />} />
-          <Route path="/envelopes" element={<EnvelopesPage />} />
-          <Route path="/developers" element={<DevelopersPage />} />
-          <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
-          <Route path="/terms" element={<TermsPage />} />
-          <Route path="/cookies" element={<CookiesPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
+        <div key={pathname} className="transition-opacity duration-300 ease-seal">
+          <Routes>
+            <Route path="/" element={<LandingPage />} />
+            <Route path="/sign" element={<SignPage />} />
+            <Route path="/verify" element={<VerifyPage />} />
+            <Route path="/verify/:logId" element={<VerifyPage />} />
+            <Route path="/esign" element={<EsignPage />} />
+            <Route path="/envelopes" element={<EnvelopesPage />} />
+            <Route path="/developers" element={<DevelopersPage />} />
+            <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/cookies" element={<CookiesPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </div>
       </main>
       <Footer />
       <CookieBanner />

@@ -11,6 +11,37 @@ export interface ChainIntegrity {
   brokenAtSeq: number | null;
 }
 
+export interface LogsPageResponse {
+  entries: TransparencyLogEntry[];
+  nextCursor: number | null;
+  hasMore: boolean;
+  integrity: ChainIntegrity;
+}
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(input: string, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s. Please retry.`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function makeIdempotencyKey(prefix: string): string {
+  const rand = new Uint8Array(8);
+  window.crypto.getRandomValues(rand);
+  const hex = Array.from(rand).map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}-${Date.now()}-${hex}`;
+}
+
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({ error: 'Unexpected server response.' }));
   if (!res.ok) {
@@ -21,7 +52,7 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
 
 export const api = {
   async health() {
-    const res = await fetch('/api/v1/health');
+    const res = await fetchWithTimeout('/api/v1/health');
     return parseJsonOrThrow<{
       ok: boolean;
       persistence: string;
@@ -31,8 +62,17 @@ export const api = {
     }>(res);
   },
 
+  async metrics() {
+    const res = await fetchWithTimeout('/api/v1/metrics');
+    return parseJsonOrThrow<{
+      service: string;
+      timestamp: string;
+      latency: { sampleCount: number; totalRequests: number; errorRate: number; p50Ms: number; p95Ms: number; p99Ms: number };
+    }>(res);
+  },
+
   async requestTimestamp(messageImprint: string, nonce?: string) {
-    const res = await fetch('/api/v1/timestamp', {
+    const res = await fetchWithTimeout('/api/v1/timestamp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messageImprint, nonce }),
@@ -57,26 +97,32 @@ export const api = {
     inviteToken?: string;
     preferredLogId?: string;
   }) {
-    const res = await fetch('/api/v1/logs', {
+    const res = await fetchWithTimeout('/api/v1/logs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': makeIdempotencyKey('log'),
+      },
       body: JSON.stringify(payload),
     });
     return parseJsonOrThrow<{ entry: TransparencyLogEntry; tsa: TimestampReceipt }>(res);
   },
 
-  async listLogs(limit = 25) {
-    const res = await fetch(`/api/v1/logs?limit=${limit}`);
-    return parseJsonOrThrow<{ entries: TransparencyLogEntry[]; integrity: ChainIntegrity }>(res);
+  async listLogs(limit = 10, opts?: { cursor?: number | null; search?: string }) {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (opts?.cursor) params.set('cursor', String(opts.cursor));
+    if (opts?.search?.trim()) params.set('search', opts.search.trim());
+    const res = await fetchWithTimeout(`/api/v1/logs?${params.toString()}`);
+    return parseJsonOrThrow<LogsPageResponse>(res);
   },
 
   async verifyLog(logId: string) {
-    const res = await fetch(`/api/v1/verify/${encodeURIComponent(logId)}`);
+    const res = await fetchWithTimeout(`/api/v1/verify/${encodeURIComponent(logId)}`);
     return parseJsonOrThrow<{ entry: TransparencyLogEntry; integrity: ChainIntegrity }>(res);
   },
 
   async listEnvelopes() {
-    const res = await fetch('/api/v1/envelopes');
+    const res = await fetchWithTimeout('/api/v1/envelopes');
     return parseJsonOrThrow<{ envelopes: EnvelopeRecord[] }>(res);
   },
 
@@ -87,9 +133,12 @@ export const api = {
     expiresInDays: number;
     signers: Array<{ name: string; email: string; role: 'signer' | 'approver' | 'witness' }>;
   }) {
-    const res = await fetch('/api/v1/envelopes', {
+    const res = await fetchWithTimeout('/api/v1/envelopes', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': makeIdempotencyKey('env'),
+      },
       body: JSON.stringify(payload),
     });
     return parseJsonOrThrow<{
@@ -105,7 +154,7 @@ export const api = {
   },
 
   async resolveInvite(token: string) {
-    const res = await fetch(`/api/v1/envelopes/invite/${encodeURIComponent(token)}`);
+    const res = await fetchWithTimeout(`/api/v1/envelopes/invite/${encodeURIComponent(token)}`);
     return parseJsonOrThrow<{
       envelope: EnvelopeRecord;
       signer: { id: string; slotOrder: number; name: string; role: string; status: string; signedAt: string | null };
@@ -113,7 +162,7 @@ export const api = {
   },
 
   async esignProviders() {
-    const res = await fetch('/api/v1/esign/providers');
+    const res = await fetchWithTimeout('/api/v1/esign/providers');
     return parseJsonOrThrow<{
       mode: 'live_asp_configured' | 'spec_ready_sandbox';
       specVersion: string;
@@ -136,7 +185,7 @@ export const api = {
     authMode: '1' | '2' | '3';
     consentAccepted: true;
   }) {
-    const res = await fetch('/api/v1/esign/request', {
+    const res = await fetchWithTimeout('/api/v1/esign/request', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -153,7 +202,7 @@ export const api = {
   },
 
   async verifyChain() {
-    const res = await fetch('/api/v1/proof/verify-chain');
+    const res = await fetchWithTimeout('/api/v1/proof/verify-chain');
     return parseJsonOrThrow<{ integrity: ChainIntegrity; verifiedAt: string }>(res);
   },
 };

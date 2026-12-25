@@ -12,6 +12,7 @@ const endpoints = [
   { method: 'GET', path: '/api/v1/esign/providers', desc: 'List supported CCA India eSign 2.1 ESP profiles and gateway mode.' },
   { method: 'POST', path: '/api/v1/esign/request', desc: 'Build a hash only CCA eSign 2.1 XML request (never accepts Aadhaar numbers).' },
   { method: 'GET', path: '/api/v1/proof/verify-chain', desc: 'Recompute and audit the complete append only transparency hash chain.' },
+  { method: 'GET', path: '/api/v1/metrics', desc: 'Live p50, p95, and p99 API latency snapshot and error rate telemetry.' },
 ];
 
 export function DevelopersPage() {

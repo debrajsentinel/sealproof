@@ -127,3 +127,8 @@ Alongside the live web app, native mobile source projects sharing the same `http
 
 - **`mobile/android/`** — Kotlin + Jetpack Compose + Material 3 (`AndroidKeyStore` StrongBox/TEE ECDSA P-256, `PDFBox-Android` + `BouncyCastle` CMS/PKCS#7 & Dilithium3/ML-DSA-65, `ZXing` QR, EN/বাংলা toggle).
 - **`mobile/ios/`** — Swift 5.9 + SwiftUI iOS 17+ (`CryptoKit` + `Secure Enclave` P-256 + Face ID/Touch ID, `PDFKit` + `CoreImage` QR, `SecPKCS12Import`, pluggable `PostQuantumSigner` protocol, EN/বাংলা toggle).
+
+## Automated Backups & Rollbacks
+
+- **Daily Ledger Backup:** `.github/workflows/d1-backup.yml` runs daily at `03:17 UTC` (and via `workflow_dispatch`), snapshots the transparency ledger, verifies Merkle chain integrity, computes SHA-256 checksums, and uploads a 90 day artifact.
+- **Instant Rollback:** Revert any commit on `main` (`git revert <sha> && git push`) or select any prior successful deployment inside **Cloudflare Dashboard → Pages → `sealproof` → Deployments → Rollback to this deployment**.

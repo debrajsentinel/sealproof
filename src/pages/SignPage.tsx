@@ -620,7 +620,11 @@ export function SignPage() {
                 <img
                   src={result.qrDataUrl}
                   alt={`QR verification code for ${result.logId}`}
-                  className="w-20 h-20 rounded-lg bg-white p-1 shrink-0"
+                  width={80}
+                  height={80}
+                  loading="lazy"
+                  decoding="async"
+                  className="w-20 h-20 aspect-square rounded-lg bg-white p-1 shrink-0"
                 />
                 <div className="space-y-1 min-w-0">
                   <p className="title-4 text-white">Public verification link</p>

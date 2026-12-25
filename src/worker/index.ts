@@ -12,8 +12,13 @@ import { randomId, sha256Hex } from '../shared/utils';
 import {
   applySecurityHeaders,
   checkRateLimit,
+  createRequestId,
+  getLatencySnapshot,
   hmacSha256Hex,
+  logStructured,
   maskEmail,
+  recordApiMetric,
+  resolveTraceparent,
 } from './security';
 import { D1SealStore, MemorySealStore, type SealStore } from './store';
 
@@ -29,20 +34,52 @@ export interface Env {
 
 type Variables = {
   store: SealStore;
+  requestId: string;
+  traceId: string;
 };
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 
-// Apply fortress security headers on every response (clone immutable ASSETS responses first)
+// Global middleware: structured logging, W3C traceparent, request ID, p95 metrics, security headers
 app.use('*', async (c, next) => {
-  const store = c.env.DB ? new D1SealStore(c.env.DB) : new MemorySealStore();
+  const start = performance.now();
+  const requestId = c.req.header('x-request-id') ?? createRequestId();
+  const trace = resolveTraceparent(c.req.header('traceparent'));
+  const store = c.env?.DB ? new D1SealStore(c.env.DB) : new MemorySealStore();
   c.set('store', store);
+  c.set('requestId', requestId);
+  c.set('traceId', trace.traceId);
+
   await next();
+
+  const durationMs = Math.round((performance.now() - start) * 100) / 100;
+  const path = new URL(c.req.url).pathname;
+
+  if (path.startsWith('/api/')) {
+    recordApiMetric(durationMs, c.res.status);
+    logStructured({
+      level: c.res.status >= 500 ? 'error' : c.res.status >= 400 ? 'warn' : 'info',
+      requestId,
+      traceId: trace.traceId,
+      method: c.req.method,
+      path,
+      status: c.res.status,
+      durationMs,
+    });
+  }
+
+  const applyAll = (headers: Headers) => {
+    applySecurityHeaders(headers);
+    headers.set('x-request-id', requestId);
+    headers.set('traceparent', trace.traceparent);
+    headers.set('x-response-time-ms', String(durationMs));
+  };
+
   try {
-    applySecurityHeaders(c.res.headers);
+    applyAll(c.res.headers);
   } catch {
     const mutableHeaders = new Headers(c.res.headers);
-    applySecurityHeaders(mutableHeaders);
+    applyAll(mutableHeaders);
     c.res = new Response(c.res.body, {
       status: c.res.status,
       statusText: c.res.statusText,
@@ -57,6 +94,13 @@ function getClientIp(req: Request): string {
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
     'local'
   );
+}
+
+function getIdempotencyKey(req: Request): string | null {
+  const key = req.headers.get('idempotency-key')?.trim();
+  if (!key || key.length < 8 || key.length > 128) return null;
+  if (!/^[a-zA-Z0-9._:-]+$/.test(key)) return null;
+  return key;
 }
 
 function sanitizeEnvelopePublic(env: EnvelopeRecord) {
@@ -115,12 +159,21 @@ app.get('/api/v1/health', async (c) => {
   const chain = await c.get('store').verifyChain();
   return c.json({
     ok: true,
-    service: c.env.APP_NAME ?? 'SealProof',
-    persistence: c.env.DB ? 'cloudflare_d1' : 'memory_ephemeral',
+    service: c.env?.APP_NAME ?? 'SealProof',
+    persistence: c.env?.DB ? 'cloudflare_d1' : 'memory_ephemeral',
     zeroKnowledge: true,
     chainValid: chain.valid,
     logEntries: chain.totalEntries,
     headHash: chain.headHash,
+  });
+});
+
+// Live p50 / p95 / p99 API Latency Metrics
+app.get('/api/v1/metrics', (c) => {
+  return c.json({
+    service: c.env?.APP_NAME ?? 'SealProof',
+    timestamp: new Date().toISOString(),
+    latency: getLatencySnapshot(),
   });
 });
 
@@ -137,32 +190,61 @@ app.post('/api/v1/timestamp', async (c) => {
     return c.json({ error: 'Invalid timestamp request.', issues: parsed.error.issues }, 400);
   }
   const nonce = parsed.data.nonce ?? randomId('n', 8);
-  const secret = c.env.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
+  const secret = c.env?.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
   const receipt = await issueTimestamp(
     parsed.data.messageImprint,
     nonce,
-    c.env.TSA_ISSUER ?? 'SealProof Edge Timestamp Authority',
+    c.env?.TSA_ISSUER ?? 'SealProof Edge Timestamp Authority',
     secret
   );
   return c.json(receipt);
 });
 
-// Transparency log listing
+// Paginated + searchable Transparency log listing
 app.get('/api/v1/logs', async (c) => {
-  const limitParam = Number(c.req.query('limit') ?? '25');
-  const limit = Number.isFinite(limitParam) ? Math.min(Math.max(1, Math.floor(limitParam)), 100) : 25;
+  const limitParam = Number(c.req.query('limit') ?? '20');
+  const limit = Number.isFinite(limitParam) ? Math.min(Math.max(1, Math.floor(limitParam)), 100) : 20;
+  const cursorRaw = c.req.query('cursor');
+  const cursorNum = cursorRaw ? Number(cursorRaw) : null;
+  const cursor = cursorNum !== null && Number.isFinite(cursorNum) && cursorNum > 0 ? Math.floor(cursorNum) : null;
+  const search = c.req.query('search')?.slice(0, 80) ?? '';
+
   const store = c.get('store');
-  const [entries, integrity] = await Promise.all([store.listLogs(limit), store.verifyChain()]);
-  return c.json({ entries, integrity });
+  const [page, integrity] = await Promise.all([
+    store.listLogsPage({ limit, cursor, search }),
+    store.verifyChain(),
+  ]);
+  c.header('Cache-Control', 'public, max-age=10, s-maxage=15');
+  return c.json({
+    entries: page.entries,
+    nextCursor: page.nextCursor,
+    hasMore: page.hasMore,
+    integrity,
+  });
 });
 
-// Anchor a hash-only dual signature event
+// Anchor a hash-only dual signature event (supports Idempotency-Key!)
 app.post('/api/v1/logs', async (c) => {
   const ip = getClientIp(c.req.raw);
   const rl = checkRateLimit(`log:${ip}`, 30, 60_000);
   if (!rl.allowed) {
     return c.json({ error: 'Rate limit exceeded. Wait before anchoring again.' }, 429);
   }
+  const store = c.get('store');
+  const idemKey = getIdempotencyKey(c.req.raw);
+  if (idemKey) {
+    const cached = await store.getIdempotency(idemKey, '/api/v1/logs');
+    if (cached) {
+      return new Response(cached.responseJson, {
+        status: cached.statusCode,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-idempotent-replay': 'true',
+        },
+      });
+    }
+  }
+
   const raw = await c.req.json().catch(() => null);
   const parsed = LogAnchorRequestSchema.safeParse(raw);
   if (!parsed.success) {
@@ -171,12 +253,11 @@ app.post('/api/v1/logs', async (c) => {
       400
     );
   }
-  const store = c.get('store');
-  const secret = c.env.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
+  const secret = c.env?.TSA_SECRET ?? 'sealproof-ephemeral-dev-tsa-key';
   const tsa = await issueTimestamp(
     parsed.data.docHash,
     randomId('n', 8),
-    c.env.TSA_ISSUER ?? 'SealProof Edge Timestamp Authority',
+    c.env?.TSA_ISSUER ?? 'SealProof Edge Timestamp Authority',
     secret
   );
 
@@ -204,10 +285,17 @@ app.post('/api/v1/logs', async (c) => {
     await store.markSignerSigned(parsed.data.envelopeId, parsed.data.inviteToken, entry.id);
   }
 
-  return c.json({ entry, tsa }, 201);
+  const body = JSON.stringify({ entry, tsa });
+  if (idemKey) {
+    await store.saveIdempotency(idemKey, '/api/v1/logs', 201, body);
+  }
+  return new Response(body, {
+    status: 201,
+    headers: { 'Content-Type': 'application/json' },
+  });
 });
 
-// Public verification lookup by log ID
+// Public verification lookup by log ID (Edge cached!)
 app.get('/api/v1/verify/:logId', async (c) => {
   const logId = c.req.param('logId');
   if (!/^[a-zA-Z0-9_-]{6,48}$/.test(logId)) {
@@ -219,10 +307,11 @@ app.get('/api/v1/verify/:logId', async (c) => {
     return c.json({ error: 'No transparency log entry found for that identifier.' }, 404);
   }
   const integrity = await store.verifyChain();
+  c.header('Cache-Control', 'public, max-age=30, s-maxage=60');
   return c.json({ entry, integrity });
 });
 
-// Multi-party envelopes
+// Multi-party envelopes (batched D1 query — no N+1!)
 app.get('/api/v1/envelopes', async (c) => {
   const list = await c.get('store').listEnvelopes(50);
   return c.json({ envelopes: list.map(sanitizeEnvelopePublic) });
@@ -234,25 +323,44 @@ app.post('/api/v1/envelopes', async (c) => {
   if (!rl.allowed) {
     return c.json({ error: 'Rate limit exceeded.' }, 429);
   }
+  const store = c.get('store');
+  const idemKey = getIdempotencyKey(c.req.raw);
+  if (idemKey) {
+    const cached = await store.getIdempotency(idemKey, '/api/v1/envelopes');
+    if (cached) {
+      return new Response(cached.responseJson, {
+        status: cached.statusCode,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-idempotent-replay': 'true',
+        },
+      });
+    }
+  }
+
   const raw = await c.req.json().catch(() => null);
   const parsed = CreateEnvelopeSchema.safeParse(raw);
   if (!parsed.success) {
     return c.json({ error: 'Invalid envelope payload.', issues: parsed.error.issues }, 400);
   }
-  const env = await c.get('store').createEnvelope(parsed.data);
-  return c.json(
-    {
-      envelope: sanitizeEnvelopePublic(env),
-      inviteLinks: env.signers.map((s) => ({
-        slotOrder: s.slotOrder,
-        name: s.name,
-        role: s.role,
-        inviteToken: s.inviteToken,
-        path: `/sign?envelope=${env.id}&token=${s.inviteToken}`,
-      })),
-    },
-    201
-  );
+  const env = await store.createEnvelope(parsed.data);
+  const body = JSON.stringify({
+    envelope: sanitizeEnvelopePublic(env),
+    inviteLinks: env.signers.map((s) => ({
+      slotOrder: s.slotOrder,
+      name: s.name,
+      role: s.role,
+      inviteToken: s.inviteToken,
+      path: `/sign?envelope=${env.id}&token=${s.inviteToken}`,
+    })),
+  });
+  if (idemKey) {
+    await store.saveIdempotency(idemKey, '/api/v1/envelopes', 201, body);
+  }
+  return new Response(body, {
+    status: 201,
+    headers: { 'Content-Type': 'application/json' },
+  });
 });
 
 app.get('/api/v1/envelopes/invite/:token', async (c) => {
@@ -286,9 +394,10 @@ app.get('/api/v1/envelopes/:id', async (c) => {
   return c.json({ envelope: sanitizeEnvelopePublic(env) });
 });
 
-// CCA Aadhaar eSign v2.1 Bridge (hash-only, NEVER accepts Aadhaar numbers or PDF bytes)
+// CCA Aadhaar eSign v2.1 Bridge (Edge cached provider list!)
 app.get('/api/v1/esign/providers', (c) => {
-  const liveConfigured = Boolean(c.env.ESIGN_ASP_ID?.trim());
+  const liveConfigured = Boolean(c.env?.ESIGN_ASP_ID?.trim());
+  c.header('Cache-Control', 'public, max-age=300, s-maxage=600');
   return c.json({
     mode: liveConfigured ? 'live_asp_configured' : 'spec_ready_sandbox',
     specVersion: 'CCA eSign 2.1',
@@ -314,13 +423,13 @@ app.post('/api/v1/esign/request', async (c) => {
       400
     );
   }
-  const origin = c.env.APP_ORIGIN ?? new URL(c.req.url).origin;
+  const origin = c.env?.APP_ORIGIN ?? new URL(c.req.url).origin;
   const result = await buildCcaEsignV21Xml({
     docHash: parsed.data.docHash,
     docInfo: parsed.data.docInfo,
     espProvider: parsed.data.espProvider,
     authMode: parsed.data.authMode,
-    aspId: c.env.ESIGN_ASP_ID,
+    aspId: c.env?.ESIGN_ASP_ID,
     responseUrl: parsed.data.responseUrl ?? `${origin}/esign`,
   });
   return c.json(result);
@@ -337,7 +446,7 @@ app.all('/api/*', (c) => c.json({ error: 'API endpoint not found.' }, 404));
 
 // Static SPA fallback via Cloudflare Workers Static Assets / Pages Advanced Mode
 app.all('*', async (c) => {
-  if (c.env.ASSETS) {
+  if (c.env?.ASSETS) {
     const res = await c.env.ASSETS.fetch(c.req.raw);
     if (res.status === 404 && c.req.method === 'GET') {
       const url = new URL(c.req.url);

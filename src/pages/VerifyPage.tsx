@@ -25,6 +25,12 @@ export function VerifyPage() {
   const [isLookingUp, setIsLookingUp] = useState(false);
 
   const [recentLogs, setRecentLogs] = useState<TransparencyLogEntry[]>([]);
+  const [recentLoading, setRecentLoading] = useState(true);
+  const [filterText, setFilterText] = useState('');
+  const [debouncedFilter, setDebouncedFilter] = useState('');
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [compareA, setCompareA] = useState<{ name: string; size: number; hash: string } | null>(null);
   const [compareB, setCompareB] = useState<{ name: string; size: number; hash: string } | null>(null);
 
@@ -56,15 +62,38 @@ export function VerifyPage() {
     URL.revokeObjectURL(url);
   };
 
+  // 300ms debounce on search filter
   useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedFilter(filterText), 300);
+    return () => window.clearTimeout(timer);
+  }, [filterText]);
+
+  useEffect(() => {
+    setRecentLoading(true);
     api
-      .listLogs(6)
+      .listLogs(6, { search: debouncedFilter })
       .then((res) => {
         setRecentLogs(res.entries);
+        setNextCursor(res.nextCursor);
+        setHasMore(res.hasMore);
         setIntegrity(res.integrity);
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => {})
+      .finally(() => setRecentLoading(false));
+  }, [debouncedFilter]);
+
+  const loadMoreLogs = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await api.listLogs(6, { cursor: nextCursor, search: debouncedFilter });
+      setRecentLogs((prev) => [...prev, ...res.entries]);
+      setNextCursor(res.nextCursor);
+      setHasMore(res.hasMore);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     if (!routeLogId) return;
@@ -310,32 +339,61 @@ export function VerifyPage() {
             )}
           </div>
 
-          {recentLogs.length > 0 && (
-            <div className="surface-card p-6 space-y-3">
-              <h3 className="title-3 text-white">Recent anchored hashes</h3>
-              <ul className="space-y-2">
-                {recentLogs.map((entry) => (
-                  <li key={entry.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQueryId(entry.id);
-                        setLogEntry(entry);
-                        setLogError('');
-                      }}
-                      className="w-full text-left rounded-lg bg-[#1F1F1F] border border-[#272727] px-3 py-2 hover:border-[#313131] transition-colors duration-300 ease-seal"
-                    >
-                      <div className="flex justify-between gap-2 caption-4">
-                        <span className="font-mono text-white">{entry.id}</span>
-                        <span className="text-[#8A8A8A]">#{entry.seq}</span>
-                      </div>
-                      <p className="caption-5 text-[#8A8A8A] truncate">{entry.signerLabel} · {entry.fileNameLabel}</p>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <div className="surface-card p-6 space-y-3">
+            <h3 className="title-3 text-white">Recent anchored hashes</h3>
+            <input
+              type="search"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              placeholder="Filter by signer, file, or log ID"
+              aria-label="Filter recent transparency log entries"
+              className="w-full rounded-lg bg-[#000000] border border-[#272727] px-3 py-2 caption-2 text-white placeholder:text-[#525252]"
+            />
+            {recentLoading ? (
+              <div className="space-y-2" aria-label="Loading anchored hashes">
+                <div className="h-12 rounded-lg bg-[#272727] animate-pulse" />
+                <div className="h-12 rounded-lg bg-[#272727] animate-pulse" />
+              </div>
+            ) : recentLogs.length === 0 ? (
+              <p className="caption-2 text-[#8A8A8A] py-2">
+                {debouncedFilter ? 'No entries match your filter.' : 'No anchored entries recorded yet.'}
+              </p>
+            ) : (
+              <>
+                <ul className="space-y-2">
+                  {recentLogs.map((entry) => (
+                    <li key={entry.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQueryId(entry.id);
+                          setLogEntry(entry);
+                          setLogError('');
+                        }}
+                        className="w-full text-left rounded-lg bg-[#1F1F1F] border border-[#272727] px-3 py-2 hover:border-[#313131] transition-colors duration-300 ease-seal"
+                      >
+                        <div className="flex justify-between gap-2 caption-4">
+                          <span className="font-mono text-white">{entry.id}</span>
+                          <span className="text-[#8A8A8A]">#{entry.seq}</span>
+                        </div>
+                        <p className="caption-5 text-[#8A8A8A] truncate">{entry.signerLabel} · {entry.fileNameLabel}</p>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {hasMore && (
+                  <button
+                    type="button"
+                    onClick={loadMoreLogs}
+                    disabled={loadingMore}
+                    className="btn-secondary w-full"
+                  >
+                    {loadingMore ? 'Loading more...' : 'Load more'}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
 
           {/* Bit-for-bit PDF Compare / Tamper Diff Lab */}
           <div className="surface-card p-6 space-y-4">

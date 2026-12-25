@@ -1,0 +1,38 @@
+name: SealProof Daily Ledger Backup
+
+on:
+  schedule:
+    - cron: '17 3 * * *' # Daily at 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: Snapshot & Verify Transparency Log
+    runs-on: ubuntu-latest
+    steps:
+      - name: Export hash only ledger snapshot and verify chain integrity
+        run: |
+          mkdir -p backup
+          STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+          curl -sfS "https://sealproof.pages.dev/api/v1/logs?limit=100" -o "backup/logs-${STAMP}.json"
+          curl -sfS "https://sealproof.pages.dev/api/v1/proof/verify-chain" -o "backup/chain-${STAMP}.json"
+          curl -sfS "https://sealproof.pages.dev/api/v1/metrics" -o "backup/metrics-${STAMP}.json"
+          node -e "
+            const fs = require('fs');
+            const c = JSON.parse(fs.readFileSync('backup/chain-${STAMP}.json', 'utf8'));
+            console.log('Chain valid:', c.integrity.valid, 'Entries:', c.integrity.totalEntries);
+            if (!c.integrity.valid) process.exit(1);
+          "
+          sha256sum backup/*.json > backup/checksums.sha256
+          cat backup/checksums.sha256
+
+      - name: Upload verified backup artifact (90 day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SealProof-Ledger-Backup
+          path: backup/
+          if-no-files-found: error
+          retention-days: 90

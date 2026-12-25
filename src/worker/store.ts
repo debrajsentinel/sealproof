@@ -1,7 +1,5 @@
 import {
   GENESIS_PREV_HASH,
-  type ApiKeySummary,
-  type AuditEvent,
   type EnvelopeRecord,
   type EnvelopeSigner,
   type TransparencyLogEntry,
@@ -36,8 +34,26 @@ export interface CreateEnvelopeInput {
   signers: Array<{ name: string; email: string; role: 'signer' | 'approver' | 'witness' }>;
 }
 
+export interface ListLogsOptions {
+  limit: number;
+  cursor?: number | null; // Return entries with seq < cursor
+  search?: string;
+}
+
+export interface ListLogsPage {
+  entries: TransparencyLogEntry[];
+  nextCursor: number | null;
+  hasMore: boolean;
+}
+
+export interface CachedIdempotencyRecord {
+  statusCode: number;
+  responseJson: string;
+}
+
 export interface SealStore {
   listLogs(limit: number): Promise<TransparencyLogEntry[]>;
+  listLogsPage(opts: ListLogsOptions): Promise<ListLogsPage>;
   getLogById(id: string): Promise<TransparencyLogEntry | null>;
   anchorLog(input: AnchorInput): Promise<TransparencyLogEntry>;
   verifyChain(): Promise<{ valid: boolean; totalEntries: number; headHash: string; brokenAtSeq: number | null }>;
@@ -46,23 +62,46 @@ export interface SealStore {
   getEnvelopeById(id: string): Promise<EnvelopeRecord | null>;
   getEnvelopeByInviteToken(token: string): Promise<{ envelope: EnvelopeRecord; signer: EnvelopeSigner } | null>;
   markSignerSigned(envelopeId: string, inviteToken: string, logId: string): Promise<EnvelopeRecord | null>;
-  revokeEnvelope(envelopeId: string): Promise<boolean>;
-  listApiKeys(): Promise<ApiKeySummary[]>;
-  createApiKey(name: string, role: 'integrator' | 'auditor', keyPrefix: string, keyHash: string): Promise<ApiKeySummary>;
-  revokeApiKey(id: string): Promise<boolean>;
-  recordAudit(actor: string, action: string, target: string, ipHash: string, outcome: 'ok' | 'denied' | 'error'): Promise<void>;
-  listAudit(limit: number): Promise<AuditEvent[]>;
+  getIdempotency(key: string, endpoint: string): Promise<CachedIdempotencyRecord | null>;
+  saveIdempotency(key: string, endpoint: string, statusCode: number, responseJson: string): Promise<void>;
 }
 
-// Memory store (used when D1 binding is not attached, e.g. local dev / tests)
+// Memory store (local dev / tests / zero-config fallback)
 const memoryLogs: TransparencyLogEntry[] = [];
 const memoryEnvelopes = new Map<string, EnvelopeRecord>();
-const memoryApiKeys: Array<ApiKeySummary & { keyHash: string }> = [];
-const memoryAudit: AuditEvent[] = [];
+const memoryIdempotency = new Map<string, CachedIdempotencyRecord>();
+
+export function __resetMemoryStoreForTests(): void {
+  memoryLogs.length = 0;
+  memoryEnvelopes.clear();
+  memoryIdempotency.clear();
+}
 
 export class MemorySealStore implements SealStore {
   async listLogs(limit: number): Promise<TransparencyLogEntry[]> {
     return [...memoryLogs].reverse().slice(0, limit);
+  }
+
+  async listLogsPage(opts: ListLogsOptions): Promise<ListLogsPage> {
+    const q = opts.search?.trim().toLowerCase() ?? '';
+    let filtered = [...memoryLogs].reverse();
+    if (opts.cursor && Number.isFinite(opts.cursor)) {
+      filtered = filtered.filter((e) => e.seq < opts.cursor!);
+    }
+    if (q) {
+      filtered = filtered.filter(
+        (e) =>
+          e.id.toLowerCase().includes(q) ||
+          e.signerLabel.toLowerCase().includes(q) ||
+          e.fileNameLabel.toLowerCase().includes(q) ||
+          e.docHash.toLowerCase().includes(q)
+      );
+    }
+    const slice = filtered.slice(0, opts.limit + 1);
+    const hasMore = slice.length > opts.limit;
+    const entries = hasMore ? slice.slice(0, opts.limit) : slice;
+    const nextCursor = hasMore ? entries[entries.length - 1]?.seq ?? null : null;
+    return { entries, nextCursor, hasMore };
   }
 
   async getLogById(id: string): Promise<TransparencyLogEntry | null> {
@@ -73,9 +112,10 @@ export class MemorySealStore implements SealStore {
     const prev = memoryLogs[memoryLogs.length - 1];
     const seq = prev ? prev.seq + 1 : 1;
     const prevHash = prev ? prev.entryHash : GENESIS_PREV_HASH;
-    const id = input.preferredLogId && !memoryLogs.some((e) => e.id === input.preferredLogId)
-      ? input.preferredLogId
-      : randomId('sp', 8);
+    const id =
+      input.preferredLogId && !memoryLogs.some((e) => e.id === input.preferredLogId)
+        ? input.preferredLogId
+        : randomId('sp', 8);
     const createdAt = new Date().toISOString();
     const entryHash = await computeMerkleEntryHash({
       prevHash,
@@ -198,63 +238,13 @@ export class MemorySealStore implements SealStore {
     return env;
   }
 
-  async revokeEnvelope(envelopeId: string): Promise<boolean> {
-    const env = memoryEnvelopes.get(envelopeId);
-    if (!env) return false;
-    env.status = 'revoked';
-    env.updatedAt = new Date().toISOString();
-    return true;
+  async getIdempotency(key: string, endpoint: string): Promise<CachedIdempotencyRecord | null> {
+    return memoryIdempotency.get(`${endpoint}:${key}`) ?? null;
   }
 
-  async listApiKeys(): Promise<ApiKeySummary[]> {
-    return memoryApiKeys.map(({ keyHash: _hash, ...rest }) => rest);
-  }
-
-  async createApiKey(name: string, role: 'integrator' | 'auditor', keyPrefix: string, keyHash: string): Promise<ApiKeySummary> {
-    const rec = {
-      id: randomId('key', 6),
-      name,
-      keyPrefix,
-      keyHash,
-      role,
-      status: 'active' as const,
-      lastUsedAt: null,
-      createdAt: new Date().toISOString(),
-    };
-    memoryApiKeys.unshift(rec);
-    return {
-      id: rec.id,
-      name: rec.name,
-      keyPrefix: rec.keyPrefix,
-      role: rec.role,
-      status: rec.status,
-      lastUsedAt: rec.lastUsedAt,
-      createdAt: rec.createdAt,
-    };
-  }
-
-  async revokeApiKey(id: string): Promise<boolean> {
-    const found = memoryApiKeys.find((k) => k.id === id);
-    if (!found) return false;
-    found.status = 'revoked';
-    return true;
-  }
-
-  async recordAudit(actor: string, action: string, target: string, ipHash: string, outcome: 'ok' | 'denied' | 'error') {
-    memoryAudit.unshift({
-      id: randomId('aud', 6),
-      actor,
-      action,
-      target,
-      ipHash,
-      outcome,
-      createdAt: new Date().toISOString(),
-    });
-    if (memoryAudit.length > 500) memoryAudit.length = 500;
-  }
-
-  async listAudit(limit: number): Promise<AuditEvent[]> {
-    return memoryAudit.slice(0, limit);
+  async saveIdempotency(key: string, endpoint: string, statusCode: number, responseJson: string): Promise<void> {
+    if (memoryIdempotency.size > 1000) memoryIdempotency.clear();
+    memoryIdempotency.set(`${endpoint}:${key}`, { statusCode, responseJson });
   }
 }
 
@@ -280,6 +270,19 @@ interface LogRow {
   tsa_serial: string;
   tsa_token_hash: string;
   created_at: string;
+}
+
+interface SignerRow {
+  id: string;
+  envelope_id: string;
+  slot_order: number;
+  name: string;
+  email: string;
+  role: 'signer' | 'approver' | 'witness';
+  invite_token: string;
+  status: 'waiting' | 'signed';
+  log_id: string | null;
+  signed_at: string | null;
 }
 
 function mapLogRow(r: LogRow): TransparencyLogEntry {
@@ -308,6 +311,21 @@ function mapLogRow(r: LogRow): TransparencyLogEntry {
   };
 }
 
+function mapSignerRow(s: SignerRow): EnvelopeSigner {
+  return {
+    id: s.id,
+    envelopeId: s.envelope_id,
+    slotOrder: s.slot_order,
+    name: s.name,
+    email: s.email,
+    role: s.role,
+    inviteToken: s.invite_token,
+    status: s.status,
+    logId: s.log_id,
+    signedAt: s.signed_at,
+  };
+}
+
 export class D1SealStore implements SealStore {
   constructor(private readonly db: D1Database) {}
 
@@ -317,6 +335,36 @@ export class D1SealStore implements SealStore {
       .bind(limit)
       .all<LogRow>();
     return (res.results ?? []).map(mapLogRow);
+  }
+
+  async listLogsPage(opts: ListLogsOptions): Promise<ListLogsPage> {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+
+    if (opts.cursor && Number.isFinite(opts.cursor)) {
+      conditions.push('seq < ?');
+      params.push(opts.cursor);
+    }
+    const q = opts.search?.trim();
+    if (q) {
+      const like = `%${q}%`;
+      conditions.push('(id LIKE ? OR signer_label LIKE ? OR file_name_label LIKE ? OR doc_hash LIKE ?)');
+      params.push(like, like, like, like);
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    params.push(opts.limit + 1);
+
+    const res = await this.db
+      .prepare(`SELECT * FROM transparency_logs ${where} ORDER BY seq DESC LIMIT ?`)
+      .bind(...params)
+      .all<LogRow>();
+
+    const all = (res.results ?? []).map(mapLogRow);
+    const hasMore = all.length > opts.limit;
+    const entries = hasMore ? all.slice(0, opts.limit) : all;
+    const nextCursor = hasMore ? entries[entries.length - 1]?.seq ?? null : null;
+    return { entries, nextCursor, hasMore };
   }
 
   async getLogById(id: string): Promise<TransparencyLogEntry | null> {
@@ -433,30 +481,8 @@ export class D1SealStore implements SealStore {
     const res = await this.db
       .prepare('SELECT * FROM envelope_signers WHERE envelope_id = ? ORDER BY slot_order ASC')
       .bind(envelopeId)
-      .all<{
-        id: string;
-        envelope_id: string;
-        slot_order: number;
-        name: string;
-        email: string;
-        role: 'signer' | 'approver' | 'witness';
-        invite_token: string;
-        status: 'waiting' | 'signed';
-        log_id: string | null;
-        signed_at: string | null;
-      }>();
-    return (res.results ?? []).map((s) => ({
-      id: s.id,
-      envelopeId: s.envelope_id,
-      slotOrder: s.slot_order,
-      name: s.name,
-      email: s.email,
-      role: s.role,
-      inviteToken: s.invite_token,
-      status: s.status,
-      logId: s.log_id,
-      signedAt: s.signed_at,
-    }));
+      .all<SignerRow>();
+    return (res.results ?? []).map(mapSignerRow);
   }
 
   async createEnvelope(input: CreateEnvelopeInput): Promise<EnvelopeRecord> {
@@ -509,6 +535,7 @@ export class D1SealStore implements SealStore {
     };
   }
 
+  // Batched query (eliminates N+1 query per envelope!)
   async listEnvelopes(limit: number): Promise<EnvelopeRecord[]> {
     const res = await this.db
       .prepare('SELECT * FROM envelopes ORDER BY created_at DESC LIMIT ?')
@@ -523,22 +550,34 @@ export class D1SealStore implements SealStore {
         created_at: string;
         updated_at: string;
       }>();
-    const out: EnvelopeRecord[] = [];
-    for (const row of res.results ?? []) {
-      const signers = await this.loadSigners(row.id);
-      out.push({
-        id: row.id,
-        title: row.title,
-        docHash: row.doc_hash,
-        status: row.status,
-        createdBy: row.created_by,
-        expiresAt: row.expires_at,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        signers,
-      });
+
+    const envRows = res.results ?? [];
+    if (envRows.length === 0) return [];
+
+    const placeholders = envRows.map(() => '?').join(', ');
+    const signerRes = await this.db
+      .prepare(`SELECT * FROM envelope_signers WHERE envelope_id IN (${placeholders}) ORDER BY slot_order ASC`)
+      .bind(...envRows.map((r) => r.id))
+      .all<SignerRow>();
+
+    const signersByEnv = new Map<string, EnvelopeSigner[]>();
+    for (const sRow of signerRes.results ?? []) {
+      const list = signersByEnv.get(sRow.envelope_id) ?? [];
+      list.push(mapSignerRow(sRow));
+      signersByEnv.set(sRow.envelope_id, list);
     }
-    return out;
+
+    return envRows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      docHash: row.doc_hash,
+      status: row.status,
+      createdBy: row.created_by,
+      expiresAt: row.expires_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      signers: signersByEnv.get(row.id) ?? [],
+    }));
   }
 
   async getEnvelopeById(id: string): Promise<EnvelopeRecord | null> {
@@ -572,12 +611,9 @@ export class D1SealStore implements SealStore {
 
   async getEnvelopeByInviteToken(token: string) {
     const signerRow = await this.db
-      .prepare('SELECT * FROM envelope_signers WHERE invite_token = ?')
+      .prepare('SELECT id, envelope_id FROM envelope_signers WHERE invite_token = ?')
       .bind(token)
-      .first<{
-        id: string;
-        envelope_id: string;
-      }>();
+      .first<{ id: string; envelope_id: string }>();
     if (!signerRow) return null;
     const envelope = await this.getEnvelopeById(signerRow.envelope_id);
     if (!envelope) return null;
@@ -606,83 +642,28 @@ export class D1SealStore implements SealStore {
     return { ...env, status: nextStatus, updatedAt: now, signers: updatedSigners };
   }
 
-  async revokeEnvelope(envelopeId: string): Promise<boolean> {
-    const res = await this.db
-      .prepare('UPDATE envelopes SET status = ?, updated_at = ? WHERE id = ?')
-      .bind('revoked', new Date().toISOString(), envelopeId)
-      .run();
-    return Boolean(res.success && (res.meta?.changes ?? 0) > 0);
+  async getIdempotency(key: string, endpoint: string): Promise<CachedIdempotencyRecord | null> {
+    try {
+      const row = await this.db
+        .prepare('SELECT status_code, response_json FROM idempotency_keys WHERE idem_key = ? AND endpoint = ?')
+        .bind(key, endpoint)
+        .first<{ status_code: number; response_json: string }>();
+      return row ? { statusCode: row.status_code, responseJson: row.response_json } : null;
+    } catch {
+      return null;
+    }
   }
 
-  async listApiKeys(): Promise<ApiKeySummary[]> {
-    const res = await this.db
-      .prepare('SELECT id, name, key_prefix, role, status, last_used_at, created_at FROM api_keys ORDER BY created_at DESC')
-      .all<{
-        id: string;
-        name: string;
-        key_prefix: string;
-        role: 'integrator' | 'auditor';
-        status: 'active' | 'revoked';
-        last_used_at: string | null;
-        created_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
-      id: r.id,
-      name: r.name,
-      keyPrefix: r.key_prefix,
-      role: r.role,
-      status: r.status,
-      lastUsedAt: r.last_used_at,
-      createdAt: r.created_at,
-    }));
-  }
-
-  async createApiKey(name: string, role: 'integrator' | 'auditor', keyPrefix: string, keyHash: string): Promise<ApiKeySummary> {
-    const id = randomId('key', 6);
-    const createdAt = new Date().toISOString();
-    await this.db
-      .prepare('INSERT INTO api_keys (id, name, key_prefix, key_hash, role, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(id, name, keyPrefix, keyHash, role, 'active', createdAt)
-      .run();
-    return { id, name, keyPrefix, role, status: 'active', lastUsedAt: null, createdAt };
-  }
-
-  async revokeApiKey(id: string): Promise<boolean> {
-    const res = await this.db
-      .prepare('UPDATE api_keys SET status = ? WHERE id = ?')
-      .bind('revoked', id)
-      .run();
-    return Boolean(res.success && (res.meta?.changes ?? 0) > 0);
-  }
-
-  async recordAudit(actor: string, action: string, target: string, ipHash: string, outcome: 'ok' | 'denied' | 'error') {
-    await this.db
-      .prepare('INSERT INTO audit_events (id, actor, action, target, ip_hash, outcome, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(randomId('aud', 6), actor, action, target, ipHash, outcome, new Date().toISOString())
-      .run();
-  }
-
-  async listAudit(limit: number): Promise<AuditEvent[]> {
-    const res = await this.db
-      .prepare('SELECT id, actor, action, target, ip_hash, outcome, created_at FROM audit_events ORDER BY created_at DESC LIMIT ?')
-      .bind(limit)
-      .all<{
-        id: string;
-        actor: string;
-        action: string;
-        target: string;
-        ip_hash: string;
-        outcome: 'ok' | 'denied' | 'error';
-        created_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
-      id: r.id,
-      actor: r.actor,
-      action: r.action,
-      target: r.target,
-      ipHash: r.ip_hash,
-      outcome: r.outcome,
-      createdAt: r.created_at,
-    }));
+  async saveIdempotency(key: string, endpoint: string, statusCode: number, responseJson: string): Promise<void> {
+    try {
+      await this.db
+        .prepare(
+          'INSERT OR IGNORE INTO idempotency_keys (idem_key, endpoint, response_json, status_code, created_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .bind(key, endpoint, responseJson, statusCode, new Date().toISOString())
+        .run();
+    } catch {
+      // Fail open if migration table not applied yet in an older environment
+    }
   }
 }
