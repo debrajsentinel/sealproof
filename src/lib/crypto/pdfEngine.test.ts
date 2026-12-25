@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa';
+import forge from 'node-forge';
 import { computeMerkleEntryHash, sha256Hex } from '../../shared/utils';
 import { GENESIS_PREV_HASH } from '../../shared/schemas';
-import { signPdfDual } from './pdfEngine';
+import { parsePkcs12Buffer, signPdfDual } from './pdfEngine';
+import { generateReusablePkcs12Bundle } from './certExport';
 import { verifyPdfDual } from './pdfVerify';
 
 async function makeSamplePdf(): Promise<Uint8Array> {
@@ -15,7 +18,7 @@ async function makeSamplePdf(): Promise<Uint8Array> {
 }
 
 describe('SealProof dual cryptographic PDF engine', () => {
-  it('signs a PDF with real PAdES PKCS#7, ECDSA P-256, and post quantum ML-DSA-65 and verifies cleanly', async () => {
+  it('signs a PDF and reports integrity_valid_self_signed (not false CA trust)', async () => {
     const rawPdf = await makeSamplePdf();
     const signed = await signPdfDual({
       pdfBytes: rawPdf,
@@ -28,19 +31,18 @@ describe('SealProof dual cryptographic PDF engine', () => {
       verifyBaseUrl: 'https://sealproof.app',
     });
 
-    expect(signed.signedPdfBytes.length).toBeGreaterThan(rawPdf.length);
-    expect(signed.originalDocHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(signed.pqAlg).toBe('ML-DSA-65');
-
     const report = await verifyPdfDual(signed.signedPdfBytes);
     expect(report.hasPdfSignature).toBe(true);
     expect(report.byteRangeValid).toBe(true);
     expect(report.padesDigestMatch).toBe(true);
     expect(report.padesSignatureValid).toBe(true);
     expect(report.padesIntegrityValid).toBe(true);
+    expect(report.padesCertSelfSigned).toBe(true);
+    expect(report.manifestBoundToPadesCert).toBe(true);
     expect(report.ecdsaManifestValid).toBe(true);
     expect(report.mlDsaManifestValid).toBe(true);
-    expect(report.overallStatus).toBe('verified_dual');
+    expect(report.overallStatus).toBe('integrity_valid_self_signed');
+    expect(report.warnings.some((w) => w.toLowerCase().includes('self-signed'))).toBe(true);
   }, 20_000);
 
   it('detects tampering when a single byte inside the signed ByteRange is modified', async () => {
@@ -57,7 +59,6 @@ describe('SealProof dual cryptographic PDF engine', () => {
     });
 
     const tampered = new Uint8Array(signed.signedPdfBytes);
-    // Mutate a byte near the beginning of the PDF (well inside ByteRange[0..1])
     tampered[20] = tampered[20] ^ 0xff;
 
     const report = await verifyPdfDual(tampered);
@@ -66,11 +67,46 @@ describe('SealProof dual cryptographic PDF engine', () => {
     expect(report.overallStatus).toBe('invalid_tampered');
   }, 20_000);
 
-  it('reports unsigned for an ordinary PDF without signature dictionary', async () => {
+  it('verifies FIPS 204 ML-DSA-65 independently and rejects a 1-bit flipped signature', () => {
+    const seed = new Uint8Array(32);
+    seed.fill(0x42);
+    const kp = ml_dsa65.keygen(seed);
+    const msg = new TextEncoder().encode('sealproof.fips204.vector-check');
+    const sig = ml_dsa65.sign(kp.secretKey, msg);
+    expect(ml_dsa65.verify(kp.publicKey, msg, sig)).toBe(true);
+
+    const badSig = new Uint8Array(sig);
+    badSig[0] ^= 0x01;
+    expect(ml_dsa65.verify(kp.publicKey, msg, badSig)).toBe(false);
+    expect(ml_dsa65.verify(kp.publicKey, new TextEncoder().encode('tampered'), sig)).toBe(false);
+  });
+
+  it('mints end-entity PKCS#12 certs with cA=false and rejects wrong passwords', () => {
+    const bundle = generateReusablePkcs12Bundle({
+      commonName: 'Test Signer',
+      password: 'ValidPassword#1',
+      validityYears: 1,
+    });
+    const parsed = parsePkcs12Buffer(bundle.pkcs12Bytes, 'ValidPassword#1');
+    expect(parsed.isSelfSigned).toBe(true);
+    expect(parsed.isExpired).toBe(false);
+    expect(parsed.hasDigitalSignatureUsage).toBe(true);
+
+    const bc = parsed.certificate.getExtension('basicConstraints') as { cA?: boolean } | null;
+    expect(bc?.cA).toBe(false);
+
+    expect(() => parsePkcs12Buffer(bundle.pkcs12Bytes, 'WrongPassword')).toThrow();
+    expect(forge.pki.certificateToPem(parsed.certificate)).toContain('BEGIN CERTIFICATE');
+  }, 20_000);
+
+  it('reports verification_incomplete for malformed non-PDF bytes and unsigned for plain PDFs', async () => {
+    const garbage = await verifyPdfDual(new TextEncoder().encode('not a pdf'));
+    expect(garbage.overallStatus).toBe('verification_incomplete');
+
     const rawPdf = await makeSamplePdf();
-    const report = await verifyPdfDual(rawPdf);
-    expect(report.hasPdfSignature).toBe(false);
-    expect(report.overallStatus).toBe('unsigned');
+    const unsigned = await verifyPdfDual(rawPdf);
+    expect(unsigned.hasPdfSignature).toBe(false);
+    expect(unsigned.overallStatus).toBe('unsigned');
   });
 
   it('produces deterministic Merkle chain entry hashes', async () => {
