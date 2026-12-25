@@ -82,7 +82,7 @@ export function Footer() {
 
       <div className="max-w-6xl mx-auto mt-12 pt-6 border-t border-[#272727] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <p className="caption-5 text-[#8A8A8A]">© 2026 {t.footer.copyright}</p>
-        <p className="caption-5 font-mono text-[#525252]">security@sealproof.app</p>
+        <p className="caption-5 font-mono text-[#525252]">debrajdutta200de@gmail.com</p>
       </div>
     </footer>
   );

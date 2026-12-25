@@ -60,7 +60,7 @@ export function TermsPage() {
       <section className="space-y-2">
         <h2 className="title-1 text-white">Responsible security reporting</h2>
         <p>
-          Report suspected cryptographic or platform vulnerabilities to security@sealproof.app following our disclosure file at /.well-known/security.txt.
+          Report suspected cryptographic or platform vulnerabilities to debrajdutta200de@gmail.com following our disclosure file at /.well-known/security.txt.
         </p>
       </section>
     </LegalShell>
