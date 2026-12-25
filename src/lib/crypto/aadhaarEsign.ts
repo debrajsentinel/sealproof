@@ -82,14 +82,22 @@ export async function buildCcaEsignV21Xml(params: {
   const esp = ESP_PROVIDERS.find((p) => p.id === params.espProvider) ?? ESP_PROVIDERS[0];
   const now = new Date();
   const timestamp = now.toISOString().slice(0, 19);
+  const randomSuffix = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(randomSuffix);
+  const randomHex = Array.from(randomSuffix, (byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase();
   const txnId =
     params.txnId ??
     `SP-ESIGN-${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}${String(
       now.getUTCDate()
-    ).padStart(2, '0')}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+    ).padStart(2, '0')}-${randomHex}`;
 
   const aspId = params.aspId?.trim() || 'YOUR-CCA-LICENSED-ASP-ID';
-  const liveConfigured = Boolean(params.aspId && params.aspId.trim() !== 'YOUR-CCA-LICENSED-ASP-ID');
+  // Supplying an ASP identifier alone does not establish a live integration.
+  // This module only builds an unsigned XML preview; it does not perform
+  // ASP XMLDSig signing, gateway submission, or signed-response validation.
+  const liveConfigured = false;
 
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -110,7 +118,7 @@ export async function buildCcaEsignV21Xml(params: {
     xmlSha256,
     mode: liveConfigured ? 'live_asp_configured' : 'spec_ready_sandbox',
     notice: liveConfigured
-      ? 'Sign this XML envelope with your ASP private key before posting to the licensed ESP gateway.'
-      : 'No licensed CCA ASP merchant credentials are configured on this public instance. This XML envelope is ready for ASP XMLDSig signing and submission without ever collecting or storing your Aadhaar number.',
+      ? 'Live ASP integration is available.'
+      : 'Preview only: this unsigned XML has not been signed with an ASP key or submitted to an ESP gateway. Do not treat it as a completed Aadhaar eSign request. Aadhaar identity details must be entered only through a licensed ESP flow.',
   };
 }
