@@ -77,6 +77,16 @@ export interface WebAuthnChallengeRecord {
   usedAt: string | null;
 }
 
+export interface WebAuthnCredentialRecord {
+  credentialId: string;
+  publicKeySpkiB64: string;
+  alg: number;
+  signCount: number;
+  rpId: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 export interface SealStore {
   listLogs(limit: number): Promise<TransparencyLogEntry[]>;
   listLogsPage(opts: ListLogsOptions): Promise<ListLogsPage>;
@@ -97,6 +107,9 @@ export interface SealStore {
   saveIdempotency(key: string, endpoint: string, statusCode: number, responseJson: string): Promise<void>;
   storeChallenge(record: Omit<WebAuthnChallengeRecord, 'usedAt'>): Promise<void>;
   consumeChallenge(challenge: string, purpose: 'register' | 'authenticate'): Promise<WebAuthnChallengeRecord | null>;
+  storeCredential(record: Omit<WebAuthnCredentialRecord, 'createdAt' | 'lastUsedAt'>): Promise<void>;
+  getCredential(credentialId: string): Promise<WebAuthnCredentialRecord | null>;
+  updateCredentialSignCount(credentialId: string, newCount: number): Promise<boolean>;
 }
 
 // Memory store (local dev / tests / zero-config fallback)
@@ -104,12 +117,14 @@ const memoryLogs: TransparencyLogEntry[] = [];
 const memoryEnvelopes = new Map<string, EnvelopeRecord>();
 const memoryIdempotency = new Map<string, CachedIdempotencyRecord>();
 const memoryChallenges = new Map<string, WebAuthnChallengeRecord>();
+const memoryCredentials = new Map<string, WebAuthnCredentialRecord>();
 
 export function __resetMemoryStoreForTests(): void {
   memoryLogs.length = 0;
   memoryEnvelopes.clear();
   memoryIdempotency.clear();
   memoryChallenges.clear();
+  memoryCredentials.clear();
 }
 
 export class MemorySealStore implements SealStore {
@@ -346,6 +361,26 @@ export class MemorySealStore implements SealStore {
     if (new Date(rec.expiresAt).getTime() <= Date.now()) return null;
     rec.usedAt = new Date().toISOString();
     return rec;
+  }
+
+  async storeCredential(record: Omit<WebAuthnCredentialRecord, 'createdAt' | 'lastUsedAt'>): Promise<void> {
+    memoryCredentials.set(record.credentialId, {
+      ...record,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null,
+    });
+  }
+
+  async getCredential(credentialId: string): Promise<WebAuthnCredentialRecord | null> {
+    return memoryCredentials.get(credentialId) ?? null;
+  }
+
+  async updateCredentialSignCount(credentialId: string, newCount: number): Promise<boolean> {
+    const rec = memoryCredentials.get(credentialId);
+    if (!rec) return false;
+    rec.signCount = newCount;
+    rec.lastUsedAt = new Date().toISOString();
+    return true;
   }
 }
 
@@ -883,5 +918,56 @@ export class D1SealStore implements SealStore {
       expiresAt: row.expires_at,
       usedAt: now,
     };
+  }
+
+  async storeCredential(record: Omit<WebAuthnCredentialRecord, 'createdAt' | 'lastUsedAt'>): Promise<void> {
+    await this.db
+      .prepare(
+        'INSERT INTO webauthn_credentials (credential_id, public_key_spki_b64, alg, sign_count, rp_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .bind(
+        record.credentialId,
+        record.publicKeySpkiB64,
+        record.alg,
+        record.signCount,
+        record.rpId,
+        new Date().toISOString()
+      )
+      .run();
+  }
+
+  async getCredential(credentialId: string): Promise<WebAuthnCredentialRecord | null> {
+    const row = await this.db
+      .prepare(
+        'SELECT credential_id, public_key_spki_b64, alg, sign_count, rp_id, created_at, last_used_at FROM webauthn_credentials WHERE credential_id = ?'
+      )
+      .bind(credentialId)
+      .first<{
+        credential_id: string;
+        public_key_spki_b64: string;
+        alg: number;
+        sign_count: number;
+        rp_id: string;
+        created_at: string;
+        last_used_at: string | null;
+      }>();
+    if (!row) return null;
+    return {
+      credentialId: row.credential_id,
+      publicKeySpkiB64: row.public_key_spki_b64,
+      alg: row.alg,
+      signCount: row.sign_count,
+      rpId: row.rp_id,
+      createdAt: row.created_at,
+      lastUsedAt: row.last_used_at,
+    };
+  }
+
+  async updateCredentialSignCount(credentialId: string, newCount: number): Promise<boolean> {
+    const res = await this.db
+      .prepare('UPDATE webauthn_credentials SET sign_count = ?, last_used_at = ? WHERE credential_id = ?')
+      .bind(newCount, new Date().toISOString(), credentialId)
+      .run();
+    return Boolean(res.success && (res.meta?.changes ?? 0) > 0);
   }
 }

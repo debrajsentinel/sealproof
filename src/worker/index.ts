@@ -23,7 +23,12 @@ import {
   resolveTraceparent,
 } from './security';
 import { D1SealStore, MemorySealStore, type SealStore } from './store';
-import { generateChallengeBase64Url, verifyWebAuthnEnvelope } from './webauthn';
+import {
+  generateChallengeBase64Url,
+  importEcdsaP256Spki,
+  verifyWebAuthnAssertionSignature,
+  verifyWebAuthnEnvelope,
+} from './webauthn';
 
 export interface Env {
   ASSETS?: Fetcher;
@@ -194,7 +199,7 @@ app.get('/api/v1/metrics', (c) => {
   });
 });
 
-// RFC 3161-structured Timestamp endpoint
+// Internal HMAC-SHA256 Timestamp Receipt endpoint (NOT an accredited RFC 3161 DER TSA)
 app.post('/api/v1/timestamp', async (c) => {
   const ip = getClientIp(c.req.raw);
   const rl = checkRateLimit(`tsa:${ip}`, 40, 60_000);
@@ -209,7 +214,10 @@ app.post('/api/v1/timestamp', async (c) => {
   const nonce = parsed.data.nonce ?? randomId('n', 8);
   const secret = resolveTsaSecretOrNull(c.env);
   if (!secret) {
-    return c.json({ error: 'Timestamp service unavailable (TSA_SECRET not configured).' }, 503);
+    return c.json(
+      { error: `Timestamp service unavailable (TSA_SECRET missing or shorter than ${TSA_SECRET_MIN_LENGTH} characters).` },
+      503
+    );
   }
   const receipt = await issueTimestamp(
     parsed.data.messageImprint,
@@ -275,7 +283,10 @@ app.post('/api/v1/logs', async (c) => {
   }
   const secret = resolveTsaSecretOrNull(c.env);
   if (!secret) {
-    return c.json({ error: 'Timestamp service unavailable (TSA_SECRET not configured).' }, 503);
+    return c.json(
+      { error: `Timestamp service unavailable (TSA_SECRET missing or shorter than ${TSA_SECRET_MIN_LENGTH} characters).` },
+      503
+    );
   }
   const tsa = await issueTimestamp(
     parsed.data.docHash,
@@ -566,14 +577,77 @@ app.post('/api/v1/webauthn/verify', async (c) => {
     return c.json({ verified: false, error: res.error }, 400);
   }
 
+  const store = c.get('store');
+  if (parsed.data.purpose === 'register') {
+    if (parsed.data.alg !== -7) {
+      return c.json({ verified: false, error: 'Only ES256 (alg -7, ECDSA P-256) credentials are supported.' }, 400);
+    }
+    const keyValid = await importEcdsaP256Spki(parsed.data.publicKeySpkiB64!);
+    if (!keyValid) {
+      return c.json({ verified: false, error: 'Invalid ES256 SPKI public key.' }, 400);
+    }
+    const existing = await store.getCredential(parsed.data.credentialId);
+    if (existing) {
+      return c.json({ verified: false, error: 'Credential ID is already registered.' }, 409);
+    }
+    await store.storeCredential({
+      credentialId: parsed.data.credentialId,
+      publicKeySpkiB64: parsed.data.publicKeySpkiB64!,
+      alg: parsed.data.alg,
+      signCount: res.signCount ?? 0,
+      rpId: rec.rpId,
+    });
+    return c.json({
+      registered: true,
+      verified: false,
+      docHash: rec.docHash,
+      purpose: 'register',
+      credentialId: parsed.data.credentialId,
+      rpId: rec.rpId,
+      userPresent: res.userPresent,
+      userVerified: res.userVerified,
+      signCount: res.signCount ?? 0,
+      registeredAt: new Date().toISOString(),
+    });
+  }
+
+  // Authentication assertion: MUST verify stored public key + ES256 cryptographic signature + monotonic signCount
+  const storedCred = await store.getCredential(parsed.data.credentialId);
+  if (!storedCred) {
+    return c.json({ verified: false, error: 'Unknown WebAuthn credential ID. Register the passkey first.' }, 404);
+  }
+  if (storedCred.rpId !== rec.rpId) {
+    return c.json({ verified: false, error: 'Credential RP ID does not match challenge RP ID.' }, 400);
+  }
+
+  const sigCheck = await verifyWebAuthnAssertionSignature({
+    publicKeySpkiB64: storedCred.publicKeySpkiB64,
+    authenticatorDataB64u: parsed.data.authenticatorData,
+    clientDataJSONB64u: parsed.data.clientDataJSON,
+    signatureB64u: parsed.data.signature!,
+  });
+  if (!sigCheck.ok) {
+    return c.json({ verified: false, error: sigCheck.error }, 400);
+  }
+
+  const newCount = res.signCount ?? 0;
+  if ((storedCred.signCount > 0 || newCount > 0) && newCount <= storedCred.signCount) {
+    return c.json(
+      { verified: false, error: 'WebAuthn signature counter did not advance (possible cloned authenticator).' },
+      409
+    );
+  }
+  await store.updateCredentialSignCount(storedCred.credentialId, newCount);
+
   return c.json({
     verified: true,
     docHash: rec.docHash,
     purpose: rec.purpose,
+    credentialId: storedCred.credentialId,
     rpId: rec.rpId,
     userPresent: res.userPresent,
     userVerified: res.userVerified,
-    signCount: res.signCount,
+    signCount: newCount,
     verifiedAt: new Date().toISOString(),
   });
 });

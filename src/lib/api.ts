@@ -56,7 +56,10 @@ export const api = {
     return parseJsonOrThrow<{
       ok: boolean;
       persistence: string;
+      hashOnlyBackend: boolean;
+      documentProcessing: string;
       chainValid: boolean;
+      chainTruncated: boolean;
       logEntries: number;
       headHash: string;
     }>(res);
@@ -166,6 +169,7 @@ export const api = {
     const res = await fetchWithTimeout('/api/v1/esign/providers');
     return parseJsonOrThrow<{
       mode: 'asp_id_supplied_unsigned_xml' | 'spec_ready_sandbox';
+      certifiedGatewayActive: boolean;
       specVersion: string;
       privacyNote: string;
       providers: Array<{
@@ -228,7 +232,10 @@ export const api = {
     purpose: 'register' | 'authenticate';
     clientDataJSON: string;
     authenticatorData: string;
-    credentialId?: string;
+    credentialId: string;
+    publicKeySpkiB64?: string;
+    signature?: string;
+    alg?: number;
     requireUv?: boolean;
   }) {
     const res = await fetchWithTimeout('/api/v1/webauthn/verify', {
@@ -238,6 +245,8 @@ export const api = {
     });
     return parseJsonOrThrow<{
       verified: boolean;
+      registered?: boolean;
+      credentialId: string;
       docHash: string;
       userPresent: boolean;
       userVerified: boolean;

@@ -61,10 +61,29 @@ export const WebAuthnVerifyRequestSchema = z
     purpose: z.enum(['register', 'authenticate']),
     clientDataJSON: z.string().min(16).max(4096),
     authenticatorData: z.string().min(48).max(4096),
-    credentialId: z.string().min(8).max(512).optional(),
+    credentialId: z.string().min(8).max(512),
+    publicKeySpkiB64: z.string().min(32).max(2048).optional(),
+    signature: z.string().min(32).max(2048).optional(),
+    alg: z.number().int().optional().default(-7),
     requireUv: z.boolean().default(true),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.purpose === 'register' && !val.publicKeySpkiB64) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['publicKeySpkiB64'],
+        message: 'publicKeySpkiB64 is required when registering a WebAuthn credential.',
+      });
+    }
+    if (val.purpose === 'authenticate' && !val.signature) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['signature'],
+        message: 'signature is required to cryptographically verify a WebAuthn authentication assertion.',
+      });
+    }
+  });
 
 export const EsignRequestSchema = z
   .object({
